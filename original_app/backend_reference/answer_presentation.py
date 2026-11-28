@@ -1,8 +1,8 @@
 """Optional Grace-style presentation of the selected answer, never a solver/router.
 
-Visual breakdowns are enabled only when the existing target-only check matches
-Main. They reuse that calculation's raw inputs and checked supporting values.
-No presentation failure, missing chart input or scenario can change Main's answer.
+The active pipeline builds charts from formula inputs and results. The legacy
+attachment retains its independent verification policy. Presentation cannot
+change the answer.
 Adapted from Grace 086b79b's funding/budget/timeline/options presentation.
 """
 import copy
@@ -37,7 +37,7 @@ def budget(income,spending,contribution,entries=None,basis='income'):
     return dict(income=rounded(income),expenses=expenses,goal=rounded(contribution),left_over=rounded(income-spending-contribution),basis=basis)
 
 
-def savings(inputs,actual,target,value,facts,reference):
+def savings(inputs,actual,target,value,facts,reference,project=None):
     start=num(inputs['current_savings']);n=inputs.get('months',actual.get('months'))
     if target in ('months_to_goal','goal_deadline'):n=value
     if n is None or num(n)!=int(num(n)) or int(num(n))<0:return None
@@ -50,7 +50,9 @@ def savings(inputs,actual,target,value,facts,reference):
         result['funding']=dict(goal=rounded(goal),from_income=rounded(min(earned,goal)),from_savings=rounded(draw),short=rounded(short))
         capacity=num(actual['monthly_surplus']) if actual.get('monthly_surplus') is not None else None
         def option(label,monthly,from_savings,months=n,current=False,plan_goal=goal):
-            shortfall=max(Decimal(0),plan_goal-monthly*months-from_savings)
+            shortfall = (num(project('affordability', from_savings, monthly_savings=monthly,
+                                     months=months, target=plan_goal)['shortfall'])
+                         if project else max(Decimal(0), plan_goal-monthly*months-from_savings))
             if capacity is not None:shortfall=max(shortfall,(monthly-capacity)*months)
             return dict(label=label,current=current,feasible=shortfall<=Decimal('.01'),goal=rounded(plan_goal),months=months,budget_checked=capacity is not None,
                         monthly=rounded(monthly),from_savings=rounded(from_savings),savings_left=rounded(start-from_savings),short=rounded(shortfall))
@@ -228,3 +230,160 @@ def attach_scoped(response,req):
                              'suggestions':[f'What if I make {count+1} deposits instead?',f'What if I deposit {money(amount+10)} each {period}?']}
     except (ValueError,TypeError,KeyError,ArithmeticError):pass
     return result
+
+
+def formula_visuals(model, target, inputs, results, reference, monthly, project):
+    """Map the active pipeline's facts and formula outputs to chart data."""
+    zero = Decimal(0)
+    if model == 'savings_goal':
+        start = num(inputs['available_savings'])
+        if target == 'projected_savings' and inputs.get('deposit_count') is not None and inputs.get('deposit_amount') is not None:
+            count = int(inputs['deposit_count'])
+            period = {'weekly': 'week', 'daily': 'day', 'monthly': 'month'}.get(inputs.get('deposit_frequency'))
+            amount = num(inputs['deposit_amount'])
+            if period and 0 < count <= 60:
+                return dict(kind='deposits', period=period, start=rounded(start), amount=rounded(amount),
+                            timeline=[dict(deposit=i, balance=rounded(start + amount*i)) for i in range(1, count+1)])
+            return None
+        months = results.get('months_to_goal') if target == 'months_to_goal' else inputs.get('months')
+        if not isinstance(months, (int, float, Decimal)):
+            return None
+        contribution = results.get('required_monthly_savings') if target == 'required_monthly_savings' else inputs.get('monthly_contribution')
+        income, spending = inputs.get('monthly_income'), inputs.get('monthly_spending')
+        capacity = num(income) - num(spending) if income is not None and spending is not None else None
+        if not months:
+            contribution = zero
+        elif contribution is None:
+            contribution = capacity
+        if contribution is None or num(contribution) < 0:
+            return None
+        return savings(dict(current_savings=start, months=months, target=inputs.get('goal_amount'),
+                            monthly_income=income),
+                       dict(monthly_savings=contribution, monthly_spending=spending, monthly_surplus=capacity),
+                       target, results[target], [], reference, project=project)
+
+    if model != 'budget_cash_flow':
+        return None
+    before = results['monthly_surplus']
+    income, spending = inputs.get('monthly_income'), inputs.get('monthly_spending')
+    basis = 'income'
+    if income is None or spending is None:
+        if before < 0:
+            return None
+        income, spending, basis = before, zero, 'surplus'
+    income, spending = num(income), num(spending)
+    entries = []
+    for item in inputs.get('expense_items') or []:
+        try:
+            entries.append(dict(name=item['name'], amount=monthly(item['amount'], item.get('frequency', 'monthly'))))
+        except (KeyError, TypeError, ValueError, ArithmeticError):
+            entries = []
+            break
+    now = budget(income, spending, zero, entries, basis) or budget(income, spending, zero, basis=basis)
+    visual = dict(kind='recurring', budget_now=now, options=[])
+    if 'projected_surplus' in results:
+        after = results['projected_surplus']
+        changed_income = income + num(inputs.get('income_change', 0))
+        changed_spending = max(zero, spending + changed_income - income + before - after)
+        extra = changed_spending - spending
+        # A cheaper replacement is a lower expense total, not a negative bar.
+        updated = (budget(changed_income, spending, extra, entries, basis)
+                   or budget(changed_income, spending, extra, basis=basis)) if extra >= 0 else budget(changed_income, changed_spending, zero, basis=basis)
+        if changed_income >= 0 and updated and num(updated['left_over']) == num(rounded(after)):
+            visual['budget_after'] = updated
+        visual['options'] = [
+            dict(label='Current budget', current=False, feasible=before >= 0, goal=0, left_each_month=rounded(before)),
+            dict(label='With the proposed change', current=True, feasible=after >= 0, goal=rounded(max(zero, extra)),
+                 left_each_month=rounded(after), short=rounded(max(zero, -after))),
+        ]
+    return visual
+
+
+NUMBER = re.compile(r'(?<![\w.])[+−-]?\d[\d,]*(?:\.\d+)?(?:\s?[kKmM](?=\b))?')
+
+
+def grounded_story(text, inputs, results, visuals):
+    """Check literal figures against supplied evidence, including chart figures."""
+    def numbers(value):
+        if isinstance(value, (int, float, Decimal)) and not isinstance(value, bool):
+            yield num(value)
+        elif isinstance(value, str) and re.fullmatch(r'-?\d+(?:\.\d+)?', value):
+            yield num(value)
+        elif isinstance(value, dict):
+            for item in value.values():
+                yield from numbers(item)
+        elif isinstance(value, list):
+            for item in value:
+                yield from numbers(item)
+
+    known = set(numbers([inputs, results, visuals]))
+    for match in NUMBER.finditer(text.replace('-$', '-').replace('−$', '−')):
+        token = match.group().replace(',', '').replace('−', '-').strip().lower()
+        scale = {'k': 1000, 'm': 1000000}.get(token[-1], 1)
+        figure = num(token[:-1].strip() if scale != 1 else token) * scale
+        if not any(abs(figure - x) < Decimal('.005') for x in known):
+            return False
+    return True
+
+
+def formula_story(model, target, results, inputs):
+    """Safe copy and useful questions if the optional explanation is unavailable."""
+    if model == 'savings_goal':
+        if target == 'affordability_status':
+            short = results['shortfall']
+            text = (f'You are {money(short)} short at the end of this plan.' if short else
+                    'Your available savings and planned contributions cover the goal.')
+        else:
+            text = 'This uses the savings you have available and the deposit timing you supplied.'
+        if 'deposit_count' in inputs:
+            questions = ['What if I make one more deposit?', 'What if I increase each deposit?']
+        elif not inputs.get('months') and target == 'affordability_status':
+            questions = ['What if the purchase price is lower?', 'What if I wait before buying it?']
+        else:
+            questions = ['What if I have one more month?', 'What if the savings target changes?']
+            if target == 'projected_savings':
+                questions[1] = 'What if I save more each month?'
+        return dict(text=text, suggestions=questions)
+    if model == 'budget_cash_flow':
+        value = results.get('projected_surplus', results['monthly_surplus'])
+        text = f'You would have {money(value)} left each month.' if value >= 0 else f'You would be {money(-value)} short each month.'
+        questions = ['What if the new cost is lower?', 'What if my monthly income changes?'] if 'projected_surplus' in results else ['What if my monthly spending rises?']
+        return dict(text=text, suggestions=questions)
+    if model == 'bill_split':
+        return dict(text='The shares add up to the full bill, with any rounding reconciled to the cent.',
+                    suggestions=['What if we split it equally?', 'What if one person already paid the bill?'] if inputs.get('split_method') != 'equal'
+                    else ['What if one person already paid the bill?', 'What if we split it by what each person ordered?'])
+    return dict(text='The calculation applies the monthly interest rate to the outstanding balance.',
+                suggestions=['What if I make a larger monthly payment?', 'What if the APR is lower?'])
+
+
+def cost_breakdown(items, messages, total):
+    """Keep only itemized prices backed by a verbatim quote from the conversation."""
+    if not isinstance(items, list):
+        return []
+    clean = []
+    seen = set()
+    for item in items[:12]:
+        if not isinstance(item, dict):
+            continue
+        label, quote, amount = (item.get(k) for k in ('item', 'quote', 'amount'))
+        if (not isinstance(label, str) or not 0 < len(label.strip()) <= 80
+                or not isinstance(quote, str) or not 0 < len(quote.strip()) <= 180
+                or not any(isinstance(message, str) and quote.strip() in message for message in messages)
+                or not isinstance(amount, (int, float)) or isinstance(amount, bool)):
+            continue
+        key = label.strip().casefold()
+        if key not in quote.casefold():
+            continue
+        try:
+            figures = [num(value.replace(',', '')) * (1000 if suffix else 1)
+                       for value, suffix in re.findall(r'(?<![\d-])\$\s?(\d[\d,]*(?:\.\d+)?)([kK]\b)?', quote)]
+            if not 0 < num(amount) or not any(num(amount) == figure for figure in figures) or key in seen:
+                continue
+        except (ValueError, ArithmeticError):
+            continue
+        seen.add(key)
+        clean.append(dict(item=label.strip(), amount=rounded(amount), quote=quote.strip()))
+    if total is not None and sum(num(item['amount']) for item in clean) > num(total):
+        return []
+    return clean

@@ -106,6 +106,8 @@ function buildAnswer(headline: string, detail: string | undefined, parameters: E
 function presentationVisuals(w: Record<string, unknown>) {
  const visuals=readVisuals(w.visuals),verification=w.verification && typeof w.verification==='object' ? w.verification as Record<string, unknown> : undefined;
  if(verification?.status==='matched')return visuals;
+ if(!verification && w.reasoning && readReasoning(w.reasoning)?.route.path==='model'
+    && w.visuals && typeof w.visuals==='object' && 'source' in w.visuals && w.visuals.source==='formula')return visuals;
  if(verification?.status==='unverified'&&visuals?.kind==='deposits'&&typeof verification.main_value==='number'&&Math.abs(visuals.timeline.at(-1)!.balance-verification.main_value)<.005)return visuals;
  return undefined;
 }

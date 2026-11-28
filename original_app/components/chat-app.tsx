@@ -13,7 +13,7 @@ import { applyLocalAnswer, parseSimpleAnswer } from '../lib/local-answer';
 import { label, money } from '../lib/workspace-model';
 import { readRoute, type Route } from '../lib/reasoning';
 import { forResume, getChat, newChatId, saveChat, toRecord, unanswered, type ChatRecord, type Msg } from '../lib/history';
-import { AnswerCard, AnswerSupporting, QuestionText, QuickReplies, RouteBadge, Status, Typing, Understood, WorkingSheet, show } from './chat-parts';
+import { AnswerCard, AnswerSupporting, ChatScenario, QuestionText, QuickReplies, RouteBadge, Status, Typing, Understood, WorkingSheet, show } from './chat-parts';
 import { Coin } from './coin';
 import { ProfilePanel } from './profile-panel';
 import { clearProfile, financialProfile, hasProfile, loadProfile, monthlyExpenses, saveProfile, type Profile } from '../lib/profile';
@@ -72,6 +72,7 @@ export default function ChatApp({ resumeId }: { resumeId?: string }) {
   const [stage, setStage] = useState(0);
   const [ex, setEx] = useState<ExtractionResponse | null>(null);
   const [reviewedMath, setReviewedMath] = useState<{ snapshot: ExtractionResponse; response: CalculationResponse } | null>(null);
+  const [scenarioNotice, setScenarioNotice] = useState('');
   const [params, setParams] = useState<Record<string, string>>({});
   const [sheetOpen, setSheetOpen] = useState(false);
   const [instructionsSeen, setInstructionsSeen] = useState(true);
@@ -84,6 +85,7 @@ export default function ChatApp({ resumeId }: { resumeId?: string }) {
   const recoveryUsed = useRef(false);
   const latestMessage = useRef('');
   const plainQuestion = useRef<string | null>(null);
+  const scenarioDraft = useRef<Record<string, string>>({});
   const paramsRef = useRef<Record<string, string>>({});
   const asked = useRef<Record<string, number>>({});
   const skipped = useRef<Set<string>>(new Set());
@@ -142,7 +144,7 @@ export default function ChatApp({ resumeId }: { resumeId?: string }) {
     idRef.current = Math.max(0, ...resumed.map(m => m.id)); originalRef.current = r.original;
     current.current = r.state.current; plainQuestion.current = r.state.plainQuestion; pendingUnknowns.current = r.state.pendingUnknowns;
     skipped.current = new Set(r.state.skipped); asked.current = { ...r.state.asked };
-    paramsRef.current = r.state.params; setParams(r.state.params);
+    paramsRef.current = r.state.params; scenarioDraft.current = r.state.params; setParams(r.state.params);
     if (r.extraction) {
       exRef.current = r.extraction; setEx(r.extraction);
       const answer = [...resumed].reverse().find(m => 'kind' in m && m.kind === 'answer') as Extract<Msg, { kind: 'answer' }> | undefined;
@@ -292,15 +294,34 @@ export default function ChatApp({ resumeId }: { resumeId?: string }) {
     await calculate(value);
   }
 
-  async function send(raw: string) {
+  const clearScenario = () => {
+    if (timer.current) clearTimeout(timer.current);
+    calcSeq.current++;
+    paramsRef.current = {};
+    scenarioDraft.current = {};
+    setParams({});
+    setScenarioNotice('');
+  };
+
+  async function send(raw: string, fromScenario = false) {
     const message = raw.trim();
     if (!message || busy) return;
+    const originalExtraction = exRef.current;
+    const applied = paramsRef.current;
+    const withScenarioValue = <T extends { variable: string }>(fact: T) => Object.hasOwn(applied, fact.variable)
+      ? { ...fact, value: Number(applied[fact.variable]), source: 'stated' as const, source_detail: 'Your What If scenario' }
+      : fact;
+    const before = fromScenario && originalExtraction && Object.keys(applied).length ? {
+      ...originalExtraction,
+      assumptions: originalExtraction.assumptions.map(withScenarioValue),
+      factors: originalExtraction.factors?.map(withScenarioValue),
+    } : originalExtraction;
+    clearScenario();
     recoveryUsed.current = false; latestMessage.current = message; setRestoreNotice('');
     setText(''); push({ role: 'user', text: message });
     if (message === RETRY && retry.current) { setBusy(true); typing(); try { await retry.current(); } finally { setBusy(false); } return; }
     setBusy(true); typing();
     try {
-      const before = exRef.current;
       const pending = pendingUnknowns.current ?? (current.current?.required ? current.current.targets : null);
       if (before && pending && message === ESTIMATE) {
         // A hypothetical balance must be chosen by the user, not guessed by
@@ -346,10 +367,15 @@ export default function ChatApp({ resumeId }: { resumeId?: string }) {
         if (consumePlainExtraction(next)) return;
         plainQuestion.current = null;
         const diff = changes(before, next);
+        const state = next.selection_state;
+        if (state && typeof state === 'object' && 'active_question' in state && typeof state.active_question === 'string') {
+          originalRef.current = state.active_question;
+        }
         setExtraction(next); current.current = null;
         // A new question that lands on a different model gets its own "matched model" summary.
         const was = readRoute(before.route), now = readRoute(next.route);
-        if (now && was && now.model !== was.model) { push({ role: 'bot', kind: 'understood', extraction: next }); await proceed(next); return; }
+        if ((now && was && now.model !== was.model) ||
+            (next.goal_breakdown && JSON.stringify(next.goal_breakdown) !== JSON.stringify(before.goal_breakdown))) { push({ role: 'bot', kind: 'understood', extraction: next }); await proceed(next); return; }
         // A scoped approach has no registered extraction fields to diff, but
         // its conversation still contains meaningful corrections to calculate.
         if (!diff.length && !q && next.model) { bot('Thanks, I’ve noted that. Nothing I use in the numbers changed.'); return; }
@@ -361,26 +387,46 @@ export default function ChatApp({ resumeId }: { resumeId?: string }) {
     } catch { await failed(); } finally { setBusy(false); }
   }
 
-  // What-if: change a parameter, recalculate quietly, update the latest answer in place.
-  const onParam = useCallback((key: string, value: string) => {
-    paramsRef.current = { ...paramsRef.current, [key]: value }; setParams(paramsRef.current);
+  // Update the answer, charts and narrative from the same accepted response.
+  const recalculateScenario = useCallback((draft: Record<string, string>) => {
+    scenarioDraft.current = draft;
+    setParams(draft);
     if (timer.current) clearTimeout(timer.current);
+    const seq = ++calcSeq.current;
+    if (Object.values(draft).some(value => !value.trim() || !Number.isFinite(Number(value)))) {
+      setScenarioNotice('Enter a number to update the scenario.');
+      return;
+    }
+    setScenarioNotice('Updating scenario…');
     timer.current = setTimeout(async () => {
-      const value2 = exRef.current; if (!value2) return;
-      const seq = ++calcSeq.current;
+      const snapshot = exRef.current;
+      if (!snapshot) return;
       try {
-        const response = await calculator.calculate(request(originalRef.current, value2, paramsRef.current));
-        if (seq !== calcSeq.current || (response.status !== 'ready' && response.status !== 'conditional')) return;
-        setReviewedMath({ snapshot: value2, response });
-        setMsgs(list => { const i = list.map(m => 'kind' in m && m.kind === 'answer').lastIndexOf(true); return i < 0 ? list : list.map((m, j) => j === i ? { ...m, response } as Msg : m); });
-      } catch { /* keep the previous answer */ }
+        const response = await calculator.calculate(request(originalRef.current, snapshot, draft));
+        if (seq !== calcSeq.current || snapshot !== exRef.current) return;
+        if (response.status !== 'ready' && response.status !== 'conditional') {
+          setScenarioNotice(response.message ?? 'Check the scenario values and try again.');
+          return;
+        }
+        paramsRef.current = draft;
+        setScenarioNotice('');
+        setReviewedMath({ snapshot, response });
+        setMsgs(list => {
+          const i = list.map(m => 'kind' in m && m.kind === 'answer').lastIndexOf(true);
+          return list.map((m, j) => j === i ? { ...m, response } as Msg : m);
+        });
+      } catch {
+        if (seq === calcSeq.current) setScenarioNotice('Could not update the scenario. Change a value to try again.');
+      }
     }, 250);
   }, []);
 
+  const onParam = (key: string, value: string) => recalculateScenario({ ...scenarioDraft.current, [key]: value });
+
   const reset = () => {
     flushSave();   // the chat being left is saved before the next one starts
-    if (timer.current) clearTimeout(timer.current);
-    calcSeq.current++; idRef.current = 0; pendingUnknowns.current = null; exRef.current = null; originalRef.current = ''; plainQuestion.current = null; recoveryUsed.current = false; paramsRef.current = {}; asked.current = {}; skipped.current = new Set(); current.current = null; retry.current = null;
+    clearScenario();
+    idRef.current = 0; pendingUnknowns.current = null; exRef.current = null; originalRef.current = ''; plainQuestion.current = null; recoveryUsed.current = false; paramsRef.current = {}; asked.current = {}; skipped.current = new Set(); current.current = null; retry.current = null;
     setMsgs([]); setEx(null); setSheetOpen(false); setReviewedMath(null); setParams({}); setStage(0); setText(''); setBusy(false);
     chatId.current = newChatId(); startedAt.current = 0; justRestored.current = false; setRestored(false); setRestoreNotice(''); setResuming(false);
     if (window.location.search) window.history.replaceState(null, '', '/');
@@ -425,8 +471,10 @@ export default function ChatApp({ resumeId }: { resumeId?: string }) {
             {m.kind === 'text' && <>{m.route && <RouteBadge route={m.route} />}<QuestionText text={m.text} verification={m.verification} />{m.note && <p className={s.note}>{m.note}</p>}
               {m.replies && m.id === lastId && <QuickReplies replies={m.replies} disabled={busy} onPick={send} />}</>}
             {m.kind === 'understood' && <PresentationBoundary resetKey={m.extraction} fallback={<p className={s.bubbleText}>{restored ? 'Part of this saved chat can’t be shown in this version of Pennyscope. Tell me anything you want to change, or start a new chat.' : 'I couldn’t show this summary. Your details are kept; tell me anything you want to change.'}</p>}><Understood extraction={m.extraction} onPick={pick} /></PresentationBoundary>}
-            {m.kind === 'answer' && <><PresentationBoundary resetKey={m.response} fallback={<PlainResult response={m.response} />}><AnswerCard response={m.response} interactive={m === lastAnswer} params={params} onParam={onParam} /></PresentationBoundary>
-              <PresentationBoundary resetKey={m.response} fallback={null}><AnswerSupporting response={m.response} interactive={m === lastAnswer} disabled={busy} onAsk={send} /></PresentationBoundary></>}
+            {m.kind === 'answer' && <><PresentationBoundary resetKey={m.response} fallback={<PlainResult response={m.response} />}><AnswerCard response={m.response} /></PresentationBoundary>
+              <PresentationBoundary resetKey={m.response} fallback={null}><AnswerSupporting response={m.response} interactive={m === lastAnswer} disabled={busy || !!scenarioNotice} onAsk={question => void send(question, true)} />
+              {m === lastAnswer && stage === 3 && reviewedMath?.snapshot === ex && <ChatScenario response={m.response} params={params} onParam={onParam}
+                onReset={() => recalculateScenario({})} disabled={busy} notice={scenarioNotice} />}</PresentationBoundary></>}
           </div></div>)}
         {!empty && restoreNotice && <p className={s.restoreNotice} role="status">{restoreNotice}</p>}
       </main>

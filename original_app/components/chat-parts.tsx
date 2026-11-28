@@ -2,13 +2,14 @@
 // Presentational pieces for the chat view. No service calls and no state beyond local UI state.
 import { VerificationWarning } from './verification-warning';
 import { useState } from 'react';
-import { AnswerVisuals } from './answer-visuals';
+import { AnswerVisuals, CostBreakdown, type CostItem } from './answer-visuals';
 import { PresentationBoundary } from './presentation-boundary';
 import { extractionFactors, factorGroups, displayFactors, ROLE_SOURCE, type ModelFactor } from '../lib/model-factors';
 import { factLabel, factText } from '../lib/fact-presentation';
 import { type CalculationResponse } from '../lib/calculation-contract';
 import type { Assumption, ExtractionResponse } from '../lib/extraction';
-import { money } from '../lib/workspace-model';
+import { initialApplicationState, money } from '../lib/workspace-model';
+import { FieldControl } from './result-view';
 import { fromProfile } from '../lib/profile';
 import { readRoute, type Reasoning, type Route } from '../lib/reasoning';
 import s from '../app/chat/chat.module.css';
@@ -31,6 +32,15 @@ export type Category = 'stated' | 'inferred' | 'missing' | 'profile';
 export const category = (f: ModelFactor): Category => fromProfile(f) ? 'profile' : ROLE_SOURCE[f.role] ?? f.source;
 const CATEGORY_TEXT: Record<Category, string> = { stated: 'you told me', inferred: 'I worked out', missing: 'still unknown', profile: 'from your profile' };
 
+function EstimateBreakdown({ extraction }: { extraction: ExtractionResponse }) {
+  if (extraction.model !== 'savings_goal' || !Array.isArray(extraction.goal_breakdown)) return null;
+  const items = extraction.goal_breakdown.slice(0, 12).filter((item): item is CostItem => item
+    && typeof item.item === 'string' && typeof item.quote === 'string' && Number.isFinite(item.amount) && item.amount > 0);
+  const total = extraction.assumptions.find(fact => fact.variable === 'goal_amount')?.value;
+  if (!items.length || (typeof total === 'number' && items.reduce((sum, item) => sum + item.amount, 0) - total > .005)) return null;
+  return <CostBreakdown items={items} total={typeof total === 'number' ? total : undefined} />;
+}
+
 // Read-only summary of what the model understood. Clicking a chip pre-fills the composer, so
 // corrections happen in conversation rather than in form fields.
 export function Understood({ extraction, onPick }: { extraction: ExtractionResponse; onPick: (text: string) => void }) {
@@ -49,6 +59,7 @@ export function Understood({ extraction, onPick }: { extraction: ExtractionRespo
         onClick={() => onPick(`Actually, ${factLabel(a.variable).toLowerCase()} is `)}>
         <span>{factLabel(a.variable)}</span>{a.role !== 'missing' && <strong>{factText(a.value, a.unit, a.variable)}</strong>}</button>)}</div>
     </div>)}
+    <EstimateBreakdown extraction={extraction} />
     <p className={s.hint}>Tap anything to correct it, or just tell me in your own words.</p>
   </div>;
 }
@@ -66,13 +77,36 @@ export function QuestionText({ text, verification }: { text: string; verificatio
 }
 
 // Keep the answer box independent of inputs, worksheet data and presentation details.
-export function AnswerCard({ response }: { response: CalculationResponse; interactive: boolean; params: Record<string, string>; onParam: (key: string, value: string) => void }) {
+export function AnswerCard({ response }: { response: CalculationResponse }) {
   const ok = response.status === 'ready' || response.status === 'conditional';
   if (!ok) return <QuestionText text={response.message ?? ''} verification={response.verification} />;
   return <div className={`${s.answer} ${s.answerBox}`}>
     <p className={s.headline}>{response.answer.headline}<VerificationWarning verification={response.verification} /></p>
     {response.narrative && <PresentationBoundary resetKey={response.narrative} fallback={null}><p className={`${s.explain} ${s.answerExplanation}`}>{response.narrative.text}</p></PresentationBoundary>}
   </div>;
+}
+
+const scenarioState = initialApplicationState();
+
+export function ChatScenario({ response, params, onParam, onReset, disabled, notice }: {
+  response: CalculationResponse;
+  params: Record<string, string>;
+  onParam: (key: string, value: string) => void;
+  onReset: () => void;
+  disabled: boolean;
+  notice: string;
+}) {
+  const fields = response.parameters.filter(field => field.binding.kind === 'parameter');
+  if (!fields.length) return null;
+  return <section className={`scenario-controls ${s.scenario}`} aria-label="Explore What If">
+    <h3>Explore What If</h3>
+    <div className="scenario-control-grid">{fields.map(field =>
+      <FieldControl key={field.id} field={field} app={scenarioState} scenario disabled={disabled}
+        valueOverride={params[field.id] ?? field.value}
+        onChange={(_, value) => onParam(field.id, String(value ?? ''))} />)}</div>
+    {Object.keys(params).length > 0 && <button type="button" className={s.link} onClick={onReset} disabled={disabled}>Reset scenario</button>}
+    {notice && <p className={s.muted} role="status">{notice}</p>}
+  </section>;
 }
 
 // Charts, math disclosure and what-if interactions live below

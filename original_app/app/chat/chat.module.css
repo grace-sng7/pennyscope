@@ -338,3 +338,15 @@
   .historyLabel { display: none; }
 }
 .restoreNotice { margin: 0 0 18px; padding: 10px 14px; font-size: 14px; line-height: 1.5; color: var(--ink-sb); background: var(--note); border: 1.5px solid var(--ink-sb); border-radius: 12px; }
+
+.scenario {
+  margin-top: 16px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 13px;
+}
+
+.scenario h3 {
+  margin-bottom: 10px;
+  font-size: 1rem;
+}

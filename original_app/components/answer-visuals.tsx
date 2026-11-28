@@ -37,6 +37,21 @@ function Figure({ title, sub, children }: { title: string; sub?: string; childre
   return <figure className={s.figure}><figcaption><strong>{title}</strong>{sub && <span>{sub}</span>}</figcaption>{children}</figure>;
 }
 
+export interface CostItem { item: string; amount: number; quote: string }
+
+export function CostBreakdown({ items, total }: { items: CostItem[]; total?: number }) {
+  const subtotal = items.reduce((sum, item) => sum + item.amount, 0);
+  const segments = items.map(({item, amount, quote}, i) => ({
+    key: `cost-${i}`, label: item, value: amount, color: GREYS[i % GREYS.length], note: quote,
+  }));
+  const caption = total === undefined ? `${money(subtotal)} itemized` : Math.abs(total - subtotal) < .005
+    ? `${money(total)} total` : `${money(subtotal)} itemized of ${money(total)} total`;
+  return <Figure title="Estimated cost breakdown" sub={caption}>
+    <StackedBar segments={segments} total={subtotal} ariaLabel={segments.map(seg => `${seg.label} ${money(seg.value)}`).join(', ')} />
+    <Legend segments={segments} />
+  </Figure>;
+}
+
 function budgetSegments(b: BudgetSplit, goalLabel: string): Segment[] {
   return [
     ...b.expenses.map((e, i) => ({ key: `e${i}`, label: e.label, value: e.amount, color: GREYS[i % GREYS.length] })),
