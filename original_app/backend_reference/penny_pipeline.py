@@ -364,9 +364,13 @@ def missing_inputs(model, target, facts, supporting=()):
             need.append(next(n for n in alternatives[0] if not _has(facts, n)))
     targets = [target, *supporting]
     if model == 'budget_cash_flow':
-        want(('monthly_income', 'monthly_spending'), ('monthly_surplus',))
+        if 'monthly_surplus' in targets:
+            want(('monthly_income', 'monthly_spending'), ('monthly_surplus',))
         if BUDGET_PROJECTION_TARGETS.intersection(targets):
             want(('recurring_cost',), ('spending_change',), ('income_change',))
+            want(('monthly_surplus',), ('monthly_income', 'monthly_spending'))
+        elif BUDGET_GOAL_TARGETS.keys() & set(targets):
+            want(('monthly_income', 'monthly_spending'), ('monthly_surplus',))
         if {'required_spending_reduction', 'required_income_increase'}.intersection(targets):
             want(('desired_monthly_surplus',))
     elif model == 'savings_goal':
