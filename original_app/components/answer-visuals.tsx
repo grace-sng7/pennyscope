@@ -111,7 +111,7 @@ function OptionsList({ options, kind }: { options: PlanOption[]; kind: Visuals['
   </Figure>;
 }
 
-export function AnswerVisuals({ v }: { v: Visuals }) {
+export function AnswerVisuals({ v, target }: { v: Visuals; target?: string }) {
   if(v.kind==='deposits')return <Figure title="Savings timeline" sub={`${money(v.start)} starting balance · ${money(v.amount)} each ${v.period}`}>
     <ul className={s.detailList}>{v.timeline.map(t=><li key={t.deposit}><strong>{v.period[0].toUpperCase()+v.period.slice(1)} {t.deposit}</strong><span>{money(t.balance)} after deposit {t.deposit}</span></li>)}</ul>
   </Figure>;
@@ -134,9 +134,13 @@ export function AnswerVisuals({ v }: { v: Visuals }) {
       <OptionsList options={v.options} kind={v.kind} />
     </div>;
   }
+  const afterTitle = target === 'required_spending_reduction' ? 'Your month after cutting spending'
+    : target === 'required_income_increase' ? 'Your month with higher income'
+    : target === 'maximum_additional_spending' ? 'Your month at the spending limit'
+    : 'Your month with the new cost';
   return <div className={s.visuals}>
     {v.budget_now && <BudgetFigure b={v.budget_now} title="Your month now" goalLabel="New cost" />}
-    {v.budget_after && <BudgetFigure b={v.budget_after} title="Your month with the new cost" goalLabel="Extra cost" />}
+    {v.budget_after && <BudgetFigure b={v.budget_after} title={afterTitle} goalLabel="Extra cost" />}
     <OptionsList options={v.options} kind={v.kind} />
   </div>;
 }

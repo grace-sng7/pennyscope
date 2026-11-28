@@ -114,7 +114,7 @@ export function ChatScenario({ response, params, onParam, onReset, disabled, not
 export function AnswerSupporting({ response, interactive, disabled, onAsk }: { response: CalculationResponse; interactive: boolean; disabled: boolean; onAsk: (text: string) => void }) {
   if (response.status !== 'ready' && response.status !== 'conditional') return null;
   return <div className={s.supporting} aria-label="Supporting explanation">
-    {response.visuals && <PresentationBoundary resetKey={response.visuals} fallback={null}><AnswerVisuals v={response.visuals} /></PresentationBoundary>}
+    {response.visuals && <PresentationBoundary resetKey={response.visuals} fallback={null}><AnswerVisuals v={response.visuals} target={response.target_variable} /></PresentationBoundary>}
     {response.reasoning?.route.path === 'model' ? <ReasoningPanel r={response.reasoning} /> : <MathPanel response={response} />}
     {interactive && !!response.narrative?.suggestions.length && <div><span className={s.chipCaption}>Try a what-if</span><QuickReplies replies={response.narrative.suggestions} disabled={disabled} onPick={onAsk} /></div>}
   </div>;

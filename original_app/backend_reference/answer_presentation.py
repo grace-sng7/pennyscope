@@ -281,7 +281,18 @@ def formula_visuals(model, target, inputs, results, reference, monthly, project)
             break
     now = budget(income, spending, zero, entries, basis) or budget(income, spending, zero, basis=basis)
     visual = dict(kind='recurring', budget_now=now, options=[])
-    if 'projected_surplus' in results:
+    if target == 'required_spending_reduction':
+        cut = results[target]
+        if basis == 'income' and cut <= spending:
+            visual['budget_after'] = budget(income, spending - cut, zero)
+    elif target == 'required_income_increase':
+        visual['budget_after'] = budget(income + results[target], spending, zero, entries, basis) or budget(
+            income + results[target], spending, zero, basis=basis)
+    elif target == 'maximum_additional_spending':
+        if before >= num(inputs.get('desired_monthly_surplus', 0)):
+            visual['budget_after'] = budget(income, spending, results[target], entries, basis) or budget(
+                income, spending, results[target], basis=basis)
+    elif 'projected_surplus' in results:
         after = results['projected_surplus']
         changed_income = income + num(inputs.get('income_change', 0))
         changed_spending = max(zero, spending + changed_income - income + before - after)
@@ -345,6 +356,29 @@ def formula_story(model, target, results, inputs):
                 questions[1] = 'What if I save more each month?'
         return dict(text=text, suggestions=questions)
     if model == 'budget_cash_flow':
+        if target in ('required_spending_reduction', 'required_income_increase', 'maximum_additional_spending'):
+            goal = num(inputs.get('desired_monthly_surplus', 0))
+            surplus = results['monthly_surplus']
+            amount = results[target]
+            questions = [f'What if I want to save {money(goal + 100)} per month instead?']
+            if target == 'required_spending_reduction':
+                questions.append(f'What if I increase income instead to save {money(goal)} per month?')
+                text = f'You would need to cut {money(amount)} per month to leave {money(goal)} after expenses.'
+                if not amount:
+                    text = 'Your current surplus already meets your savings goal.'
+                elif inputs.get('monthly_spending') is None:
+                    text += ' Your total expenses would tell us whether a cut that large is possible.'
+                elif amount > num(inputs['monthly_spending']):
+                    text += ' That exceeds your total spending, so cuts alone cannot reach the goal.'
+            elif target == 'required_income_increase':
+                questions.append(f'What if I cut spending instead to save {money(goal)} per month?')
+                text = (f'You would need {money(amount)} more in monthly take-home income if spending stays the same.'
+                        if amount else 'Your current surplus already meets your savings goal.')
+            else:
+                questions.append(f'What if a new bill costs {money(amount + 50)} per month?')
+                text = (f'You can add up to {money(amount)} per month and have {money(goal)} left after expenses.'
+                        if surplus >= goal else f'There is no room for extra spending. You are already {money(goal - surplus)} below your monthly goal.')
+            return dict(text=text, suggestions=questions)
         value = results.get('projected_surplus', results['monthly_surplus'])
         text = f'You would have {money(value)} left each month.' if value >= 0 else f'You would be {money(-value)} short each month.'
         questions = ['What if the new cost is lower?', 'What if my monthly income changes?'] if 'projected_surplus' in results else ['What if my monthly spending rises?']

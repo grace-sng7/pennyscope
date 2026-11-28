@@ -103,3 +103,67 @@ class LivePresentation(unittest.TestCase):
                 self.assertIn(expected, response['answer']['headline'])
                 self.assertEqual(response['narrative'], dict(text=text, suggestions=[question]))
                 self.assertEqual(response['parameters'], [])
+
+
+class BudgetGoalTargets(unittest.TestCase):
+    @patch.object(pipeline, '_call_json', side_effect=RuntimeError('Offline'))
+    def test_budget_goals_rearrange_current_surplus(self, _):
+        cases = [
+            ('required_spending_reduction', 900, 200, 900),
+            ('required_income_increase', 900, 200, 900),
+            ('maximum_additional_spending', 400, 300, 400),
+            ('maximum_additional_spending', None, 700, 0),
+            ('required_spending_reduction', 600, 0, 700),
+        ]
+        for target, goal, amount, remaining in cases:
+            with self.subTest(target=target, goal=goal):
+                inputs = dict(monthly_income=2500, monthly_spending=1800)
+                if goal is not None:
+                    inputs['desired_monthly_surplus'] = goal
+                response = calculate('budget_cash_flow', target, inputs)
+                self.assertEqual(response['status'], 'ready')
+                self.assertEqual(next(f['value'] for f in response['factors'] if f['variable'] == target), amount)
+                self.assertEqual(response['visuals']['budget_now']['left_over'], 700)
+                self.assertEqual(response['visuals']['budget_after']['left_over'], remaining)
+                self.assertTrue(response['reasoning']['steps'])
+                self.assertTrue(response['narrative']['suggestions'])
+
+    @patch.object(pipeline, '_call_json', side_effect=RuntimeError('Offline'))
+    def test_budget_goal_missing_inputs_and_feasibility(self, _):
+        cut = 'required_spending_reduction'
+        missing = calculate('budget_cash_flow', cut, dict(monthly_surplus=700))
+        self.assertEqual([i['variable'] for i in missing['missing_inputs']], ['desired_monthly_surplus'])
+        missing = calculate('budget_cash_flow', cut, dict(monthly_income=2500, desired_monthly_surplus=900))
+        self.assertEqual([i['variable'] for i in missing['missing_inputs']], ['monthly_spending'])
+        impossible = calculate('budget_cash_flow', cut, dict(
+            monthly_income=2500, monthly_spending=1800, desired_monthly_surplus=2600))
+        self.assertIn('Cuts alone cannot reach', impossible['answer']['headline'])
+        self.assertNotIn('budget_after', impossible['visuals'])
+        limit = calculate('budget_cash_flow', 'maximum_additional_spending', dict(
+            monthly_surplus=-200, desired_monthly_surplus=100))
+        self.assertIn('$0.00', limit['answer']['headline'])
+        self.assertIn('$300 below', limit['narrative']['text'])
+
+    def test_extraction_and_scenario_update_share_the_budget_goal(self):
+        question = 'My monthly income is $2,500 and my expenses are $1,800. How much do I need to cut my spending to save $900 per month?'
+        target = 'required_spending_reduction'
+        values = dict(monthly_income=2500, monthly_spending=1800, desired_monthly_surplus=900)
+        draft = dict(target=target, facts=[dict(variable=k, value=v, how='stated') for k, v in values.items()])
+        with patch.object(pipeline, '_call_json', side_effect=[
+                dict(model='budget_cash_flow'), draft,
+                dict(text='Cut $300 per month to save $1,000.', suggestions=['What if I increase my income instead?']),
+        ]) as provider:
+            with TestClient(app) as client:
+                extraction = client.post('/extract', json=dict(
+                    user_message=question, reference_date='2026-11-28', timezone='America/New_York')).json()
+                self.assertEqual(extraction['target_variable'], target)
+                self.assertEqual(extraction['clarification_questions'], [])
+                result = client.post('/calculate', json=dict(
+                    original_question=question, assumptions=extraction['assumptions'],
+                    parameters={'desired_monthly_surplus': 1000}, extraction_meta=extraction)).json()
+        prompt, _, _, schema = provider.call_args_list[1].args
+        self.assertIn('desired_monthly_surplus', prompt)
+        self.assertIn(target, schema['properties']['target']['enum'])
+        self.assertIn('$300.00', result['answer']['headline'])
+        self.assertEqual(result['visuals']['budget_after']['left_over'], 1000)
+        self.assertEqual(result['narrative']['text'], 'Cut $300 per month to save $1,000.')
