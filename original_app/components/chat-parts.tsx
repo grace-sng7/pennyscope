@@ -10,7 +10,7 @@ import { type CalculationResponse } from '../lib/calculation-contract';
 import type { Assumption, ExtractionResponse } from '../lib/extraction';
 import { money } from '../lib/workspace-model';
 import { fromProfile } from '../lib/profile';
-import { readRoute, type Reasoning, type Route } from '../lib/reasoning';
+import type { Reasoning, Route } from '../lib/reasoning';
 import s from '../app/chat/chat.module.css';
 
 export function show(a: Pick<Assumption, 'value' | 'unit'>): string {
@@ -40,9 +40,11 @@ export function Understood({ extraction, onPick }: { extraction: ExtractionRespo
     const mine = g.factors.filter(f => !fromProfile(f)), saved = g.factors.filter(fromProfile);
     return [...(mine.length ? [{ ...g, key: g.source as string, factors: mine }] : []), ...(saved.length ? [{ ...g, key: 'profile', source: 'profile' as const, title: 'From your profile', factors: saved }] : [])];
   });
+  // No "matched model" box or third-person goal summary here: the summary opens straight on the values.
+  // A message the model wrote to the user directly still shows. (The model box remains under the answer.)
+  const said = typeof extraction.assistant_message === 'string' ? extraction.assistant_message.trim() : '';
   return <div>
-    <RouteBadge route={readRoute(extraction.route)} />
-    <p className={s.bubbleText}>{typeof extraction.assistant_message === 'string' && extraction.assistant_message.trim() ? extraction.assistant_message : extraction.goal_summary || 'Here is what I understood.'}</p>
+    {said && <p className={s.bubbleText}>{said}</p>}
     {groups.map(g => <div key={g.key} className={s.chipGroup}>
       <span className={s.chipCaption} data-source={g.source}>{g.title}</span>
       <div className={s.chips}>{g.factors.map(a => <button key={a.variable} type="button" className={`${s.chip} ${s[g.source === 'profile' ? 'fromProfile' : g.source]}`} title={`${a.source}: ${a.source_detail}`}
