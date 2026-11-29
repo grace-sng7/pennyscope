@@ -101,9 +101,16 @@ function Timeline({ timeline, goal, fromSavings, base }: { timeline: { month: nu
 }
 
 function OptionsList({ options, kind }: { options: PlanOption[]; kind: Visuals['kind'] }) {
-  if (options.length < 2) return null;
+  const distinct = new Map<string, PlanOption>();
+  for (const option of options) {
+    const key = JSON.stringify(kind === 'one_time'
+      ? [option.goal, option.months, option.monthly, option.from_savings, option.savings_left, option.short ?? 0]
+      : [option.goal, option.left_each_month]);
+    if (option.current || !distinct.has(key)) distinct.set(key, option);
+  }
+  if (distinct.size < 2) return null;
   return <Figure title="Your options" sub="same numbers, different ways to get there">
-    <ul className={s.planList}>{options.map((o, i) => <li key={i} className={o.current ? s.currentRow : ''}>
+    <ul className={s.planList}>{[...distinct.values()].map((o, i) => <li key={i} className={o.current ? s.currentRow : ''}>
       <strong>{o.label}</strong>{o.current && o.label !== 'Current plan' && <span className={s.muted}>Current plan</span>}
       {kind === 'one_time' ? <><span>{o.months === 0 ? 'No monthly deposits' : `${money(o.monthly!)} each month × ${o.months} months`}</span><span>{money(o.from_savings!)} from savings · {money(o.savings_left!)} savings remaining</span></> : <span>{money(o.left_each_month!)} left each month</span>}
       <span>{o.feasible ? o.budget_checked === false ? 'Reaches the goal; monthly budget capacity was not supplied' : '✓ Works with these numbers' : `Does not fit${o.short ? ` · ${money(o.short)} short` : ''}`}</span>
@@ -138,9 +145,14 @@ export function AnswerVisuals({ v, target }: { v: Visuals; target?: string }) {
     : target === 'required_income_increase' ? 'Your month with higher income'
     : target === 'maximum_additional_spending' ? 'Your month at the spending limit'
     : 'Your month with the new cost';
+  const budgetKey = (value: BudgetSplit) => JSON.stringify([
+    value.income, value.goal, value.left_over, value.basis ?? 'income',
+    value.expenses.filter(expense => expense.amount > .005).map(expense => [expense.label, expense.amount]).sort(),
+  ]);
+  const after = v.budget_after && (!v.budget_now || budgetKey(v.budget_now) !== budgetKey(v.budget_after)) ? v.budget_after : undefined;
   return <div className={s.visuals}>
     {v.budget_now && <BudgetFigure b={v.budget_now} title="Your month now" goalLabel="New cost" />}
-    {v.budget_after && <BudgetFigure b={v.budget_after} title={afterTitle} goalLabel="Extra cost" />}
+    {after && <BudgetFigure b={after} title={afterTitle} goalLabel="Extra cost" />}
     <OptionsList options={v.options} kind={v.kind} />
   </div>;
 }

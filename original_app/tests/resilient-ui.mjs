@@ -37,7 +37,7 @@ const output=JSON.stringify(tree.toJSON());
 assert.match(output,/Nina owes \$24, Leo owes \$24, and you owe \$12/);
 assert.equal(tree.root.findAll(node=>node.props?.['data-verification-warning']==='unverified').length,1);
 assert.equal(tree.root.findAll(node=>node.props?.['aria-label']==='Working sheet').length,1);
-assert.match(output,/Nina/);assert.match(output,/participants/i);
+assert.match(output,/Nina/);assert.match(output,/People sharing the bill/i);
 await act(async()=>tree.unmount());
 assert.equal(plain.parsePlainChat({kind:'question',text:'Who had the salad?'}).kind,'question');
 console.log('PASS: forced adapter/card failures retain Main text and advisory icon; confirmed worksheet data remains rendered without a new LLM call.');

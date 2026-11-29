@@ -1,5 +1,10 @@
 import { money, label } from './workspace-model';
-const labels: Record<string,string> = { contribution_entries:'Deposit schedule', income_entries:'Income', spending_entries:'Spending', expense_categories:'Expenses', shared_items:'Shared purchases', items:'Purchases', goal_deadline:'When you need it', contribution_months:'Saving period', available_savings:'Available savings' };
+const labels: Record<string,string> = { contribution_entries:'Deposit schedule', income_entries:'Income', spending_entries:'Spending', expense_categories:'Expenses', shared_items:'Shared purchases', items:'Purchases', goal_deadline:'When you need it', contribution_months:'Saving period', available_savings:'Available savings',
+ monthly_spending:'Monthly expenses', monthly_surplus:'Monthly surplus', desired_monthly_surplus:'Monthly savings goal',
+ monthly_contribution:'Monthly savings contribution', goal_amount:'Goal amount', months:'Months to save',
+ deposit_count:'Number of deposits', recurring_cost:'New recurring cost', replaced_recurring_cost:'Current recurring cost',
+ participants:'People sharing the bill', split_weights:'Split proportions', amounts_paid:'Already paid',
+ principal_balance:'Loan balance', apr:'Annual interest rate (APR)', payoff_months:'Months to pay it off' };
 export const factLabel=(name:string)=>labels[name]??label(name.replace(/_entries$/, ''));
 export function factText(value:unknown,unit?:string|null,variable=''):string {
  let data=value;

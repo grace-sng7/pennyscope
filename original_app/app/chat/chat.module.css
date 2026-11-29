@@ -84,7 +84,7 @@
 .answerBox::before { content: ''; position: absolute; top: -12px; left: 24px; right: 24px; height: 24px; pointer-events: none;
   background: radial-gradient(ellipse 5px 11px at 50% 50%, #FAF7F1 0 3.2px, #9A9284 3.6px 5.4px, transparent 5.8px) 0 0 / 36px 24px repeat-x; }
 .badge { align-self: flex-start; font-family: var(--font-hand); font-size: 22px; font-weight: 700; color: var(--pen); }
-.headline { margin: 0; font-family: var(--font-read); font-size: 26px; line-height: 1.3; font-weight: 600; letter-spacing: -.4px; color: var(--ink-sb); }
+.headline { margin: 0; font-family: var(--font-read); font-size: 28px; line-height: 1.3; font-weight: 750; letter-spacing: -.4px; color: var(--ink-sb); }
 .inline { display: inline-flex; align-items: center; }
 .inline input { width: 5.5em; padding: 2px 8px; margin: 0 4px; font-size: inherit; font-weight: 700; border-radius: 8px; border-style: dashed; color: var(--pen); }
 .whatIf { display: flex; flex-direction: column; gap: 4px; padding-top: 6px; }
@@ -349,4 +349,29 @@
 .scenario h3 {
   margin-bottom: 10px;
   font-size: 1rem;
+}
+
+.factorCard {
+  margin-bottom: 18px;
+}
+
+.factorCard .chipGroup:first-child {
+  margin-top: 0;
+}
+
+.modelDetails {
+  padding: 0 0 10px;
+}
+
+.modelDetails p {
+  margin: 4px 0 0;
+}
+
+summary.reasoningToggle {
+  display: list-item;
+  margin-bottom: 0;
+}
+
+.reasoning[open] summary {
+  margin-bottom: 14px;
 }

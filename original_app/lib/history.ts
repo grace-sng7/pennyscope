@@ -8,7 +8,7 @@ export type Msg =
   | { id: number; role: 'user'; text: string }
   | { id: number; role: 'bot'; kind: 'text'; text: string; verification?: CalculationResponse['verification']; note?: string; replies?: string[]; route?: Route }
   | { id: number; role: 'bot'; kind: 'understood'; extraction: ExtractionResponse }
-  | { id: number; role: 'bot'; kind: 'answer'; response: CalculationResponse }
+  | { id: number; role: 'bot'; kind: 'answer'; response: CalculationResponse; extraction?: ExtractionResponse }
   | { id: number; role: 'bot'; kind: 'typing' };
 
 // Where the conversation stood, so a reopened chat carries on from the same place.
@@ -101,7 +101,7 @@ export function clearHistory(): void { try { localStorage.removeItem(KEY); } cat
 export function lastHeadline(r: ChatRecord): string | undefined {
   const answer = [...r.messages].reverse().find(m => 'kind' in m && m.kind === 'answer') as Extract<Msg, { kind: 'answer' }> | undefined;
   const res = answer?.response;
-  return res && (res.status === 'ready' || res.status === 'conditional') ? res.answer.headline : undefined;
+  return res && (res.status === 'ready' || res.status === 'conditional') ? res.answer.summary ?? res.answer.headline : undefined;
 }
 
 // Messages the user sent at the end of a chat that never got a reply (they left while the app was

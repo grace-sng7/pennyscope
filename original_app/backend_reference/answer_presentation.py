@@ -342,16 +342,20 @@ def formula_story(model, target, results, inputs):
     if model == 'savings_goal':
         if target == 'affordability_status':
             short = results['shortfall']
-            text = (f'You are {money(short)} short at the end of this plan.' if short else
-                    'Your available savings and planned contributions cover the goal.')
+            text = ('More time or a lower price would reduce the gap.' if short and inputs.get('months') else
+                    'Only the money available today counts toward this purchase.' if short else
+                    'Your available savings and planned contributions together cover the goal.')
         else:
             text = 'This uses the savings you have available and the deposit timing you supplied.'
         if 'deposit_count' in inputs:
-            questions = ['What if I make one more deposit?', 'What if I increase each deposit?']
+            questions = [f'What if I make {int(inputs["deposit_count"]) + 1} deposits?',
+                         f'What if I put in {money(num(inputs.get("deposit_amount", 0)) + 10)} each time?']
         elif not inputs.get('months') and target == 'affordability_status':
             questions = ['What if the purchase price is lower?', 'What if I wait before buying it?']
         else:
-            questions = ['What if I have one more month?', 'What if the savings target changes?']
+            questions = [f'What if I have {int(inputs["months"]) + 1} months instead?' if inputs.get('months') is not None else
+                         'How much would I need to save each month to reach it sooner?',
+                         f'What if my goal is {money(num(inputs.get("goal_amount", 0)) + 100)}?']
             if target == 'projected_savings':
                 questions[1] = 'What if I save more each month?'
         return dict(text=text, suggestions=questions)
@@ -363,7 +367,7 @@ def formula_story(model, target, results, inputs):
             questions = [f'What if I want to save {money(goal + 100)} per month instead?']
             if target == 'required_spending_reduction':
                 questions.append(f'What if I increase income instead to save {money(goal)} per month?')
-                text = f'You would need to cut {money(amount)} per month to leave {money(goal)} after expenses.'
+                text = f'That would leave {money(goal)} after expenses if your income stays the same.'
                 if not amount:
                     text = 'Your current surplus already meets your savings goal.'
                 elif inputs.get('monthly_spending') is None:
@@ -372,23 +376,31 @@ def formula_story(model, target, results, inputs):
                     text += ' That exceeds your total spending, so cuts alone cannot reach the goal.'
             elif target == 'required_income_increase':
                 questions.append(f'What if I cut spending instead to save {money(goal)} per month?')
-                text = (f'You would need {money(amount)} more in monthly take-home income if spending stays the same.'
+                text = (f'At current spending, that would leave {money(goal)} per month for savings.'
                         if amount else 'Your current surplus already meets your savings goal.')
             else:
                 questions.append(f'What if a new bill costs {money(amount + 50)} per month?')
-                text = (f'You can add up to {money(amount)} per month and have {money(goal)} left after expenses.'
+                text = (f'The limit leaves {money(goal)} per month after expenses.'
                         if surplus >= goal else f'There is no room for extra spending. You are already {money(goal - surplus)} below your monthly goal.')
             return dict(text=text, suggestions=questions)
         value = results.get('projected_surplus', results['monthly_surplus'])
-        text = f'You would have {money(value)} left each month.' if value >= 0 else f'You would be {money(-value)} short each month.'
-        questions = ['What if the new cost is lower?', 'What if my monthly income changes?'] if 'projected_surplus' in results else ['What if my monthly spending rises?']
+        text = ('Only the difference between the old and new bills changes your budget.' if inputs.get('replaced_recurring_cost') else
+                'This assumes the rest of your budget stays the same.' if 'projected_surplus' in results else
+                'This is the money available after the monthly expenses you included.')
+        questions = [f'What if I want to save {money(max(Decimal(0), value) + 100)} each month?',
+                     f'Would an extra {money(max(Decimal(0), value) + 50)} per month fit?']
         return dict(text=text, suggestions=questions)
     if model == 'bill_split':
         return dict(text='The shares add up to the full bill, with any rounding reconciled to the cent.',
                     suggestions=['What if we split it equally?', 'What if one person already paid the bill?'] if inputs.get('split_method') != 'equal'
                     else ['What if one person already paid the bill?', 'What if we split it by what each person ordered?'])
-    return dict(text='The calculation applies the monthly interest rate to the outstanding balance.',
-                suggestions=['What if I make a larger monthly payment?', 'What if the APR is lower?'])
+    payment = inputs.get('monthly_payment') or results.get('required_monthly_payment')
+    questions = [f'What if I pay {money(num(payment) + 50)} per month?' if payment is not None else
+                 'What monthly payment would clear this in a year?']
+    if inputs.get('apr'):
+        questions.append('How much interest would I save with a lower APR?')
+    return dict(text=('Interest is charged on the balance remaining each month.' if inputs.get('apr') else
+                      'With no interest, every payment goes toward the balance.'), suggestions=questions)
 
 
 def cost_breakdown(items, messages, total):

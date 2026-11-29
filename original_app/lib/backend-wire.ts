@@ -176,7 +176,7 @@ export function fromCalculateWire(raw: unknown, request: CalculationRequest): Ca
     const answer = rec(w.answer, 'answer');
     const headline = text(answer.headline, 'answer.headline');
     if (!headline.trim()) fail('answer.headline is empty');
-    return validateCalculation({ ...base, status, ...(message ? { message } : {}), answer: buildAnswer(headline, optText(answer.detail), parameters) }, extraction);
+    return validateCalculation({ ...base, status, ...(message ? { message } : {}), answer: { ...buildAnswer(headline, optText(answer.detail), parameters), ...(optText(answer.summary)?.trim() ? { summary: optText(answer.summary) } : {}) } }, extraction);
   }
   if (status === 'unsupported') base.nextActions = [{ label: 'Review information', action: 'review_information' }];
   return validateCalculation({ ...base, status, message: message ?? (status === 'needs_input' ? 'A few details are needed before we can calculate an answer.' : 'This question needs a calculation model that is not available yet.') }, extraction);

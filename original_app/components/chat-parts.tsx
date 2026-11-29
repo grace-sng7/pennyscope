@@ -11,7 +11,7 @@ import type { Assumption, ExtractionResponse } from '../lib/extraction';
 import { initialApplicationState, money } from '../lib/workspace-model';
 import { FieldControl } from './result-view';
 import { fromProfile } from '../lib/profile';
-import { readRoute, type Reasoning, type Route } from '../lib/reasoning';
+import { type Reasoning, type Route } from '../lib/reasoning';
 import s from '../app/chat/chat.module.css';
 
 export function show(a: Pick<Assumption, 'value' | 'unit'>): string {
@@ -27,12 +27,12 @@ export function show(a: Pick<Assumption, 'value' | 'unit'>): string {
 // One rule for every place a value is shown (chips, working sheet): the factor's role, not its source.
 // The backend keeps approximate amounts the user supplied as role=known with source=inferred, so the
 // source alone would wrongly show something the user said as "I worked out".
-// known -> You told me (stated), derived -> I worked out (inferred), missing -> Still unknown; profile values apart.
+// known -> You told me (stated), derived -> I inferred (inferred), missing -> Still unknown; profile values apart.
 export type Category = 'stated' | 'inferred' | 'missing' | 'profile';
 export const category = (f: ModelFactor): Category => fromProfile(f) ? 'profile' : ROLE_SOURCE[f.role] ?? f.source;
-const CATEGORY_TEXT: Record<Category, string> = { stated: 'you told me', inferred: 'I worked out', missing: 'still unknown', profile: 'from your profile' };
+const CATEGORY_TEXT: Record<Category, string> = { stated: 'you told me', inferred: 'I inferred', missing: 'still unknown', profile: 'from your profile' };
 
-function EstimateBreakdown({ extraction }: { extraction: ExtractionResponse }) {
+export function EstimateBreakdown({ extraction }: { extraction: ExtractionResponse }) {
   if (extraction.model !== 'savings_goal' || !Array.isArray(extraction.goal_breakdown)) return null;
   const items = extraction.goal_breakdown.slice(0, 12).filter((item): item is CostItem => item
     && typeof item.item === 'string' && typeof item.quote === 'string' && Number.isFinite(item.amount) && item.amount > 0);
@@ -41,27 +41,33 @@ function EstimateBreakdown({ extraction }: { extraction: ExtractionResponse }) {
   return <CostBreakdown items={items} total={typeof total === 'number' ? total : undefined} />;
 }
 
-// Read-only summary of what the model understood. Clicking a chip pre-fills the composer, so
-// corrections happen in conversation rather than in form fields.
-export function Understood({ extraction, onPick }: { extraction: ExtractionResponse; onPick: (text: string) => void }) {
-  const base = factorGroups(extractionFactors(extraction).filter(a => a.variable !== 'goal_description' && (extraction.factors || !(a.variable === 'monthly_surplus' && a.source === 'missing'))), extraction.target_variable);
-  // Values the backend took from the saved profile get their own group, right after what the user said.
-  const groups = base.flatMap(g => {
-    const mine = g.factors.filter(f => !fromProfile(f)), saved = g.factors.filter(fromProfile);
-    return [...(mine.length ? [{ ...g, key: g.source as string, factors: mine }] : []), ...(saved.length ? [{ ...g, key: 'profile', source: 'profile' as const, title: 'From your profile', factors: saved }] : [])];
-  });
-  return <div>
-    <RouteBadge route={readRoute(extraction.route)} />
-    <p className={s.bubbleText}>{typeof extraction.assistant_message === 'string' && extraction.assistant_message.trim() ? extraction.assistant_message : extraction.goal_summary || 'Here is what I understood.'}</p>
-    {groups.map(g => <div key={g.key} className={s.chipGroup}>
-      <span className={s.chipCaption} data-source={g.source}>{g.title}</span>
-      <div className={s.chips}>{g.factors.map(a => <button key={a.variable} type="button" className={`${s.chip} ${s[g.source === 'profile' ? 'fromProfile' : g.source]}`} title={`${a.source}: ${a.source_detail}`}
-        onClick={() => onPick(`Actually, ${factLabel(a.variable).toLowerCase()} is `)}>
-        <span>{factLabel(a.variable)}</span>{a.role !== 'missing' && <strong>{factText(a.value, a.unit, a.variable)}</strong>}</button>)}</div>
+function displayedChatFactors(extraction: ExtractionResponse, math?: CalculationResponse | null) {
+  const factors = new Map(extractionFactors(extraction).map(factor => [factor.variable, factor]));
+  for (const factor of math?.factors ?? []) factors.set(factor.variable, factor);
+  return displayFactors([...factors.values()], math?.target_variable ?? extraction.target_variable)
+    .filter(factor => factor.variable !== 'goal_description');
+}
+
+export function Understood({ extraction, math, onPick }: {
+  extraction: ExtractionResponse; math?: CalculationResponse | null; onPick: (text: string) => void;
+}) {
+  const groups = factorGroups(displayedChatFactors(extraction, math));
+  if (!groups.length) return null;
+  return <section className={s.factorCard} aria-label="Information used">
+    {groups.map(group => <div key={group.role} className={s.chipGroup}>
+      <span className={s.chipCaption} data-source={group.source}>{group.role === 'derived' ? 'I Inferred' : group.title}</span>
+      <div className={s.chips}>{group.factors.map(factor => {
+        const source = category(factor);
+        return <button key={factor.variable} type="button" data-source={source}
+          className={`${s.chip} ${s[source === 'profile' ? 'fromProfile' : source]}`}
+          title={`${CATEGORY_TEXT[source]}: ${factor.source_detail}`}
+          onClick={() => onPick(`Actually, ${factLabel(factor.variable).toLowerCase()} is `)}>
+          <span>{factLabel(factor.variable)}</span>
+          {factor.role !== 'missing' && <strong>{factText(factor.value, factor.unit, factor.variable)}</strong>}
+        </button>;
+      })}</div>
     </div>)}
-    <EstimateBreakdown extraction={extraction} />
-    <p className={s.hint}>Tap anything to correct it, or just tell me in your own words.</p>
-  </div>;
+  </section>;
 }
 
 export function Typing() {
@@ -80,9 +86,14 @@ export function QuestionText({ text, verification }: { text: string; verificatio
 export function AnswerCard({ response }: { response: CalculationResponse }) {
   const ok = response.status === 'ready' || response.status === 'conditional';
   if (!ok) return <QuestionText text={response.message ?? ''} verification={response.verification} />;
+  const headline = response.answer.summary ?? response.answer.headline;
+  const narrative = response.narrative;
+  const normalized = (value: string) => value.toLowerCase().replace(/[^a-z0-9]/g, '');
+  const explanation = narrative?.text.trim();
+  const repeatsHeadline = explanation && normalized(explanation) === normalized(headline);
   return <div className={`${s.answer} ${s.answerBox}`}>
-    <p className={s.headline}>{response.answer.headline}<VerificationWarning verification={response.verification} /></p>
-    {response.narrative && <PresentationBoundary resetKey={response.narrative} fallback={null}><p className={`${s.explain} ${s.answerExplanation}`}>{response.narrative.text}</p></PresentationBoundary>}
+    <p className={s.headline}>{headline}<VerificationWarning verification={response.verification} /></p>
+    {narrative && explanation && !repeatsHeadline && <PresentationBoundary resetKey={response.narrative} fallback={null}><p className={`${s.explain} ${s.answerExplanation}`}>{explanation}</p></PresentationBoundary>}
   </div>;
 }
 
@@ -120,42 +131,24 @@ export function AnswerSupporting({ response, interactive, disabled, onAsk }: { r
   </div>;
 }
 
-// Which way the question went: one of the four models, or free thinking when none fits.
-export function RouteBadge({ route }: { route?: Route }) {
-  if (!route) return null;
-  const matched = route.path === 'model';
-  return <div className={s.route} data-path={route.path}>
-    <span className={s.routeTag}>{matched ? 'Matched model' : 'No model matched'}</span>
-    <strong className={s.routeTitle}>{matched ? route.title : 'Free thinking'}</strong>
-    {route.reason && <p className={s.routeReason}>{route.reason}</p>}
+export function RouteDetails({ route }: { route: Route }) {
+  return <div className={s.modelDetails}>
+    <strong>{route.title}</strong>
+    {route.reason && <p className={s.muted}>{route.reason}</p>}
   </div>;
 }
 
-const HOW: Record<string, string> = { stated: 'you told me', inferred: 'I inferred', profile: 'from your profile' };
-const cleanNote = (note: string) => note.replace(/^(Inferred|From your message):\s*/i, '');
-
-// The model's working, in order: the model it picked, the inputs it used, then each formula with the numbers in.
 function ReasoningPanel({ r }: { r: Reasoning }) {
-  const [open, setOpen] = useState(true);
-  return <section className={s.reasoning} aria-label="How I worked it out">
-    <button type="button" className={s.reasoningToggle} aria-expanded={open} onClick={() => setOpen(v => !v)}>
-      <span>How I worked it out</span><span className={s.link}>{open ? 'Hide' : 'Show'}</span></button>
-    {open && <ol className={s.stages}>
-      <li><h4 className={s.stageTitle}>Picked a model</h4><RouteBadge route={r.route} /></li>
-      {r.assumptions.length > 0 && <li><h4 className={s.stageTitle}>What I used</h4>
-        <ul className={s.usedList}>{r.assumptions.map(a => <li key={a.variable} data-how={a.how}>
-          <span className={s.usedLabel}>{factLabel(a.variable)}</span><strong className={s.usedValue}>{factText(a.value, a.unit, a.variable)}</strong>
-          <span className={s.usedHow} data-how={a.how}>{HOW[a.how]}</span>
-          {a.how === 'inferred' && cleanNote(a.note) && <span className={s.usedNote}>{cleanNote(a.note)}</span>}</li>)}</ul>
-        {r.notes.map((n, i) => <p key={i} className={s.muted}>Assumes: {n.replace(/^Assumes\s+/i, '')}</p>)}</li>}
-      {r.steps.length > 0 && <li><h4 className={s.stageTitle}>Ran the formulas</h4>
-        <ol className={s.workSteps}>{r.steps.map((st, i) => <li key={i}>
-          <div className={s.stepHead}><span>{st.label}</span><strong>{st.result}</strong></div>
-          {st.formula && <div className={s.stepFormula}>{st.formula}</div>}
-          {st.work && <code className={s.stepWork}>{st.work} {/[≥<>]/.test(st.work) ? '→' : '='} {st.result}</code>}
-        </li>)}</ol></li>}
-    </ol>}
-  </section>;
+  return <details className={s.reasoning}>
+    <summary className={s.reasoningToggle}>How I worked it out</summary>
+    <RouteDetails route={r.route} />
+    {r.steps.length > 0 && <ol className={s.workSteps}>{r.steps.map((step, i) => <li key={i}>
+      <div className={s.stepHead}><span>{step.label}</span>{!step.work && <strong>{step.result}</strong>}</div>
+      {step.formula && <div className={s.stepFormula}>{step.formula}</div>}
+      {step.work && <code className={s.stepWork}>{step.work} {/[≥<>]/.test(step.work) ? '→' : '='} {step.result}</code>}
+    </li>)}</ol>}
+    {r.notes.map((note, i) => <p key={i} className={s.muted}>{note}</p>)}
+  </details>;
 }
 
 function MathPanel({ response }: { response: CalculationResponse }) {
@@ -171,12 +164,11 @@ function MathPanel({ response }: { response: CalculationResponse }) {
 // Always-visible record of every value and where it came from: the "framework in the background".
 // intro: the home page shows a short explainer here. In a chat the sheet stays blank until values arrive.
 export function WorkingSheet({ extraction, math, profileSummary, onProfile, intro = false }: { extraction: ExtractionResponse | null; math: CalculationResponse | null; profileSummary?: string; onProfile?: () => void; intro?: boolean }) {
-  const factors = new Map(extraction ? extractionFactors(extraction).map(f => [f.variable, f]) : []);
-  for (const factor of math?.factors ?? []) factors.set(factor.variable, factor);
+  const factors = extraction ? displayedChatFactors(extraction, math) : [];
   return <aside className={s.sheet} aria-label="Working sheet">
     <h2>Working sheet</h2>
     {!extraction ? intro && <SheetIntro profileSummary={profileSummary} onProfile={onProfile} /> : <ul>
-      {displayFactors([...factors.values()], math?.target_variable ?? extraction.target_variable).map(a => <li key={a.variable} data-source={category(a)} title={`${CATEGORY_TEXT[category(a)]}: ${a.source_detail}`}>
+      {factors.map(a => <li key={a.variable} data-source={category(a)} title={`${CATEGORY_TEXT[category(a)]}: ${a.source_detail}`}>
         <span className={`${s.dot} ${s[category(a) === 'profile' ? 'fromProfile' : category(a)]}`} aria-label={CATEGORY_TEXT[category(a)]} /><span className={s.sheetLabel}>{factLabel(a.variable)}</span><strong className={s.sheetValue}>{factText(a.value, a.unit, a.variable)}</strong></li>)}</ul>}
     {extraction && <p className={s.legend}><span className={`${s.dot} ${s.stated}`} /> stated <span className={`${s.dot} ${s.fromProfile}`} /> profile <span className={`${s.dot} ${s.inferred}`} /> inferred <span className={`${s.dot} ${s.missing}`} /> missing</p>}
     {math && (math.status === 'ready' || math.status === 'conditional') && (math.reasoning?.steps.length
@@ -197,7 +189,7 @@ function SheetIntro({ profileSummary, onProfile }: { profileSummary?: string; on
     <dl className={s.keyList}>
       <div><dt><span className={`${s.dot} ${s.stated}`} aria-hidden="true" />You told me</dt><dd>straight from your words</dd></div>
       <div><dt><span className={`${s.dot} ${s.fromProfile}`} aria-hidden="true" />Profile</dt><dd>saved on this device</dd></div>
-      <div><dt><span className={`${s.dot} ${s.inferred}`} aria-hidden="true" />I worked out</dt><dd>my estimate, so check it</dd></div>
+      <div><dt><span className={`${s.dot} ${s.inferred}`} aria-hidden="true" />I inferred</dt><dd>my estimate, so check it</dd></div>
       <div><dt><span className={`${s.dot} ${s.missing}`} aria-hidden="true" />Still unknown</dt><dd>I still need it</dd></div>
     </dl>
     <h3 className={s.sheetSub}>How it goes</h3>

@@ -167,3 +167,22 @@ class BudgetGoalTargets(unittest.TestCase):
         self.assertIn('$300.00', result['answer']['headline'])
         self.assertEqual(result['visuals']['budget_after']['left_over'], 1000)
         self.assertEqual(result['narrative']['text'], 'Cut $300 per month to save $1,000.')
+
+
+class DirectAnswerPresentation(unittest.TestCase):
+    @patch.object(pipeline, '_call_json', side_effect=RuntimeError('Offline'))
+    def test_headlines_answer_questions_across_the_four_models(self, _):
+        cases = [
+            ('budget_cash_flow', 'required_spending_reduction', dict(
+                monthly_income=2500, monthly_spending=1800, desired_monthly_surplus=900), 'Cut spending by $200 per month.'),
+            ('savings_goal', 'affordability_status', {**SAVINGS, 'goal_amount': 350}, 'You would still be $50 short.'),
+            ('bill_split', 'amounts_owed', dict(
+                total_bill=120, participants='["A","B","C"]', split_method='equal'), 'Each person owes $40.'),
+            ('debt_repayment', 'estimated_payoff_months', dict(
+                principal_balance=1000, apr=0, monthly_payment=100), 'You’ll pay off the debt in 10 months.'),
+        ]
+        for model, target, inputs, summary in cases:
+            with self.subTest(target=target):
+                result = calculate(model, target, inputs)
+                self.assertEqual(result['answer']['summary'], summary)
+                self.assertTrue(result['narrative']['suggestions'])

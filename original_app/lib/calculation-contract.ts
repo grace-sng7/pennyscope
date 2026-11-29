@@ -54,7 +54,7 @@ interface ResponseContent extends ModelContext {
   nextActions: { label: string; action: 'review_information' | 'answer_questions' | 'retry' }[];
 }
 export type AnswerSegment = { type: 'text'; text: string } | { type: 'parameter'; parameterId: string; prefix?: string; suffix?: string };
-export interface AnswerContent { headline: string; detail?: string; segments?: AnswerSegment[] }
+export interface AnswerContent { headline: string; summary?: string; detail?: string; segments?: AnswerSegment[] }
 export type CalculationResponse = ResponseContent & (
   | { status: 'ready' | 'conditional'; answer: AnswerContent; message?: string }
   | { status: 'needs_input' | 'unsupported' | 'stale'; answer?: never; message: string }
@@ -109,7 +109,7 @@ export function validateCalculation(value: unknown, extraction?: ExtractionRespo
   for (const a of r.assumptions) if (!a || typeof a.id !== 'string' || typeof a.text !== 'string' || a.reviewLabel !== undefined && typeof a.reviewLabel !== 'string') return fail();
   for (const [items, keys] of [[r.metrics, ['label', 'value']], [r.explanations, ['label', 'text']]] as const) for (const item of items) for (const key of keys) if (!item || typeof (item as unknown as Record<string, unknown>)[key] !== 'string') return fail();
   if (r.limitations.some(s => typeof s !== 'string') || r.nextActions.some(a => !a || typeof a.label !== 'string' || !['review_information', 'answer_questions', 'retry'].includes(a.action))) return fail();
-  if (r.status === 'ready' || r.status === 'conditional') { if (!r.answer || typeof r.answer.headline !== 'string' || !r.answer.headline.trim() || r.answer.detail !== undefined && typeof r.answer.detail !== 'string') return fail(); }
+  if (r.status === 'ready' || r.status === 'conditional') { if (!r.answer || typeof r.answer.headline !== 'string' || !r.answer.headline.trim() || r.answer.summary !== undefined && (typeof r.answer.summary !== 'string' || !r.answer.summary.trim()) || r.answer.detail !== undefined && typeof r.answer.detail !== 'string') return fail(); }
   else if (r.answer !== undefined || typeof r.message !== 'string') return fail();
   for (const q of r.questions) if (q.correctsFactIndex !== undefined && (!Number.isInteger(q.correctsFactIndex) || q.correctsFactIndex < 0 || extraction && q.correctsFactIndex >= extraction.assumptions.length)) return fail();
   for (const q of r.questions) if (q.extractionQuestionIndices !== undefined && (!Array.isArray(q.extractionQuestionIndices) || q.extractionQuestionIndices.some(i => !Number.isInteger(i) || i < 0 || extraction && i >= extraction.clarification_questions.length))) return fail();

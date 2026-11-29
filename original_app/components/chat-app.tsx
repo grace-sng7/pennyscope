@@ -13,7 +13,7 @@ import { applyLocalAnswer, parseSimpleAnswer } from '../lib/local-answer';
 import { label, money } from '../lib/workspace-model';
 import { readRoute, type Route } from '../lib/reasoning';
 import { forResume, getChat, newChatId, saveChat, toRecord, unanswered, type ChatRecord, type Msg } from '../lib/history';
-import { AnswerCard, AnswerSupporting, ChatScenario, QuestionText, QuickReplies, RouteBadge, Status, Typing, Understood, WorkingSheet, show } from './chat-parts';
+import { AnswerCard, AnswerSupporting, ChatScenario, EstimateBreakdown, QuestionText, QuickReplies, RouteDetails, Status, Typing, Understood, WorkingSheet, show } from './chat-parts';
 import { Coin } from './coin';
 import { ProfilePanel } from './profile-panel';
 import { clearProfile, financialProfile, hasProfile, loadProfile, monthlyExpenses, saveProfile, type Profile } from '../lib/profile';
@@ -246,7 +246,7 @@ export default function ChatApp({ resumeId }: { resumeId?: string }) {
       if (response.chat_fallback) { showPlain(response.chat_fallback, response.reasoning?.route); return; }
       if (response.status === 'ready' || response.status === 'conditional') {
         setReviewedMath({ snapshot: value, response });
-        current.current = null; setStage(3); push({ role: 'bot', kind: 'answer', response });
+        current.current = null; setStage(3); push({ role: 'bot', kind: 'answer', response, extraction: value });
         return;
       }
       if (response.status === 'needs_input') {
@@ -372,14 +372,13 @@ export default function ChatApp({ resumeId }: { resumeId?: string }) {
           originalRef.current = state.active_question;
         }
         setExtraction(next); current.current = null;
-        // A new question that lands on a different model gets its own "matched model" summary.
-        const was = readRoute(before.route), now = readRoute(next.route);
-        if ((now && was && now.model !== was.model) ||
-            (next.goal_breakdown && JSON.stringify(next.goal_breakdown) !== JSON.stringify(before.goal_breakdown))) { push({ role: 'bot', kind: 'understood', extraction: next }); await proceed(next); return; }
-        // A scoped approach has no registered extraction fields to diff, but
-        // its conversation still contains meaningful corrections to calculate.
-        if (!diff.length && !q && next.model) { bot('Thanks, I’ve noted that. Nothing I use in the numbers changed.'); return; }
-        bot(diff.length ? `Got it. ${diff.join(' · ')}` : 'Thanks, I’ve noted that.');
+        const newTarget = before.model !== next.model || before.target_variable !== next.target_variable;
+        const newBreakdown = JSON.stringify(next.goal_breakdown) !== JSON.stringify(before.goal_breakdown);
+        if (!diff.length && !q && next.model && !newTarget && !newBreakdown) {
+          bot('Thanks, I’ve noted that. Nothing I use in the numbers changed.');
+          return;
+        }
+        push({ role: 'bot', kind: 'understood', extraction: next });
         await proceed(next);
       };
       retry.current = async () => { setBusy(true); typing(); try { await attempt(); } catch { await failed(); } finally { setBusy(false); } };
@@ -464,18 +463,26 @@ export default function ChatApp({ resumeId }: { resumeId?: string }) {
         {empty && !resuming && <div className={s.welcome}>{restoreNotice && <p className={s.restoreNotice} role="status">{restoreNotice}</p>}<p className={s.kicker}>Can I afford it?</p><h1>What are you thinking about <span className={s.highlight}>buying or doing?</span></h1>
           <div className={s.heroAsk}><div className={s.mascot} aria-hidden="true"><span className={s.mascotBubble}>Rough numbers are fine!</span><Coin size={104} className={s.mascotCoin} /></div>{composer}</div>
           <section className={s.exampleSection} aria-labelledby="suggestions-heading"><h2 id="suggestions-heading" className={s.suggestionsHeading}>What you can ask</h2><div className={s.suggestions}>{SUGGESTIONS.map(t => <button key={t} type="button" onClick={() => pick(t)}>{t}</button>)}</div></section></div>}
-        {msgs.map(m => m.role === 'user'
+        {msgs.map((m, i) => {
+          const next = msgs[i + 1];
+          if (m.role === 'bot' && m.kind === 'understood' && next?.role === 'bot' && next.kind === 'answer'
+              && (next.extraction || (next === lastAnswer && ex))) return null;
+          const answerExtraction = m.role === 'bot' && m.kind === 'answer' ? m.extraction ?? (m === lastAnswer ? ex : null) : null;
+          return m.role === 'user'
           ? <div key={m.id} className={`${s.row} ${s.user}`}><div className={s.bubbleUser}>{m.text}</div></div>
           : <div key={m.id} className={s.row}><span className={s.avatar} aria-hidden="true"><Coin size={38} /></span><div className={m.kind === 'answer' ? s.resultMessage : s.bubble}>
             {m.kind === 'typing' && <Typing />}
-            {m.kind === 'text' && <>{m.route && <RouteBadge route={m.route} />}<QuestionText text={m.text} verification={m.verification} />{m.note && <p className={s.note}>{m.note}</p>}
+            {m.kind === 'text' && <><QuestionText text={m.text} verification={m.verification} />{m.note && <p className={s.note}>{m.note}</p>}{m.route && <details className={s.reasoning}><summary className={s.reasoningToggle}>How I worked it out</summary><RouteDetails route={m.route} /></details>}
               {m.replies && m.id === lastId && <QuickReplies replies={m.replies} disabled={busy} onPick={send} />}</>}
-            {m.kind === 'understood' && <PresentationBoundary resetKey={m.extraction} fallback={<p className={s.bubbleText}>{restored ? 'Part of this saved chat can’t be shown in this version of Pennyscope. Tell me anything you want to change, or start a new chat.' : 'I couldn’t show this summary. Your details are kept; tell me anything you want to change.'}</p>}><Understood extraction={m.extraction} onPick={pick} /></PresentationBoundary>}
-            {m.kind === 'answer' && <><PresentationBoundary resetKey={m.response} fallback={<PlainResult response={m.response} />}><AnswerCard response={m.response} /></PresentationBoundary>
-              <PresentationBoundary resetKey={m.response} fallback={null}><AnswerSupporting response={m.response} interactive={m === lastAnswer} disabled={busy || !!scenarioNotice} onAsk={question => void send(question, true)} />
+            {m.kind === 'understood' && <PresentationBoundary resetKey={m.extraction} fallback={<p className={s.bubbleText}>{restored ? 'Part of this saved chat can’t be shown in this version of Pennyscope. Tell me anything you want to change, or start a new chat.' : 'I couldn’t show this summary. Your details are kept; tell me anything you want to change.'}</p>}><Understood extraction={m.extraction} math={m.extraction === reviewedMath?.snapshot ? reviewedMath.response : null} onPick={pick} /></PresentationBoundary>}
+            {m.kind === 'answer' && <>{answerExtraction && <PresentationBoundary resetKey={m.response} fallback={null}>
+                <Understood extraction={answerExtraction} math={m.response} onPick={pick} />
+              </PresentationBoundary>}<PresentationBoundary resetKey={m.response} fallback={<PlainResult response={m.response} />}><AnswerCard response={m.response} /></PresentationBoundary>
+              <PresentationBoundary resetKey={m.response} fallback={null}>{answerExtraction && <EstimateBreakdown extraction={answerExtraction} />}<AnswerSupporting response={m.response} interactive={m === lastAnswer} disabled={busy || !!scenarioNotice} onAsk={question => void send(question, true)} />
               {m === lastAnswer && stage === 3 && reviewedMath?.snapshot === ex && <ChatScenario response={m.response} params={params} onParam={onParam}
                 onReset={() => recalculateScenario({})} disabled={busy} notice={scenarioNotice} />}</PresentationBoundary></>}
-          </div></div>)}
+          </div></div>;
+        })}
         {!empty && restoreNotice && <p className={s.restoreNotice} role="status">{restoreNotice}</p>}
       </main>
       <div id="working-sheet" className={`${s.sheetWrap} ${sheetOpen ? s.sheetOpen : s.sheetHidden}`}><PresentationBoundary resetKey={ex} fallback={<p className={s.muted} style={{ padding: 16 }}>The working sheet can’t be shown for this chat.</p>}><WorkingSheet intro={empty} extraction={ex} math={reviewedMath?.snapshot === ex ? reviewedMath?.response ?? null : null} profileSummary={profileSummary} onProfile={() => setProfileOpen(true)} /></PresentationBoundary></div>

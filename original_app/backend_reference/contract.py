@@ -138,6 +138,7 @@ class Parameter(BaseModel):
 
 class Answer(BaseModel):
     headline: str                 # may contain {parameter_key} placeholders
+    summary: Optional[str] = None  # direct answer for chat
     detail: Optional[str] = None
 
 
