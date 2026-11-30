@@ -13,7 +13,7 @@ import { applyLocalAnswer, parseSimpleAnswer } from '../lib/local-answer';
 import { label, money } from '../lib/workspace-model';
 import { readRoute, type Route } from '../lib/reasoning';
 import { forResume, getChat, newChatId, saveChat, toRecord, unanswered, type ChatRecord, type Msg } from '../lib/history';
-import { AnswerCard, AnswerSupporting, QuestionText, QuickReplies, RouteBadge, Status, Typing, Understood, WorkingSheet, show } from './chat-parts';
+import { AnswerCard, AnswerSupporting, QuestionText, QuickReplies, Status, Typing, Understood, WorkingSheet, show } from './chat-parts';
 import { Coin } from './coin';
 import { ProfilePanel } from './profile-panel';
 import { clearProfile, financialProfile, hasProfile, loadProfile, monthlyExpenses, saveProfile, type Profile } from '../lib/profile';
@@ -426,7 +426,7 @@ export default function ChatApp({ resumeId }: { resumeId?: string }) {
           ? <div key={m.id} className={`${s.row} ${s.user}`}><div className={s.bubbleUser}>{m.text}</div></div>
           : <div key={m.id} className={s.row}><span className={s.avatar} aria-hidden="true"><Coin size={38} /></span><div className={m.kind === 'answer' ? s.resultMessage : s.bubble}>
             {m.kind === 'typing' && <Typing />}
-            {m.kind === 'text' && <>{m.route && <RouteBadge route={m.route} />}<QuestionText text={m.text} verification={m.verification} />{m.note && <p className={s.note}>{m.note}</p>}
+            {m.kind === 'text' && <><QuestionText text={m.text} verification={m.verification} />{m.note && <p className={s.note}>{m.note}</p>}
               {m.replies && m.id === lastId && <QuickReplies replies={m.replies} disabled={busy} onPick={send} />}</>}
             {m.kind === 'understood' && <PresentationBoundary resetKey={m.extraction} fallback={<p className={s.bubbleText}>{restored ? 'Part of this saved chat can’t be shown in this version of Pennyscope. Tell me anything you want to change, or start a new chat.' : 'I couldn’t show this summary. Your details are kept; tell me anything you want to change.'}</p>}><Understood extraction={m.extraction} onPick={pick} /></PresentationBoundary>}
             {m.kind === 'answer' && <><PresentationBoundary resetKey={m.response} fallback={<PlainResult response={m.response} />}><AnswerCard response={m.response} interactive={m === lastAnswer} params={params} onParam={onParam} /></PresentationBoundary>
