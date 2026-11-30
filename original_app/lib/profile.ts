@@ -3,8 +3,8 @@
 // request as `financial_profile`; the backend treats them as evidence, and anything said in the chat wins.
 export interface Profile {
   income?: number;         // monthly, after tax
-  rent?: number;           // monthly
-  otherExpenses?: number;  // monthly, everything besides rent
+  commitments?: number;    // monthly commitments: rent, bills, loan payments, subscriptions
+  otherExpenses?: number;  // monthly, everything besides those commitments
   savings?: number;
 }
 
@@ -15,7 +15,8 @@ export function loadProfile(): Profile {
   try {
     const raw = JSON.parse(localStorage.getItem(KEY) ?? '{}') as Record<string, unknown>;
     const p: Profile = {};
-    for (const k of ['income', 'rent', 'otherExpenses', 'savings'] as const) if (num(raw[k])) p[k] = raw[k] as number;
+    for (const k of ['income', 'commitments', 'otherExpenses', 'savings'] as const) if (num(raw[k])) p[k] = raw[k] as number;
+    if (p.commitments === undefined && num(raw.rent)) p.commitments = raw.rent; // profiles saved before the rename
     return p;
   } catch { return {}; }
 }
@@ -26,8 +27,8 @@ export function clearProfile(): void {
   try { localStorage.removeItem(KEY); } catch { /* ignore */ }
 }
 
-export const hasProfile = (p: Profile) => [p.income, p.rent, p.otherExpenses, p.savings].some(num);
-export const monthlyExpenses = (p: Profile) => num(p.rent) || num(p.otherExpenses) ? (p.rent ?? 0) + (p.otherExpenses ?? 0) : undefined;
+export const hasProfile = (p: Profile) => [p.income, p.commitments, p.otherExpenses, p.savings].some(num);
+export const monthlyExpenses = (p: Profile) => num(p.commitments) || num(p.otherExpenses) ? (p.commitments ?? 0) + (p.otherExpenses ?? 0) : undefined;
 
 // Keys match the backend factor registries; the server keeps only the ones the chosen model uses.
 export function financialProfile(p: Profile): Record<string, number> | undefined {

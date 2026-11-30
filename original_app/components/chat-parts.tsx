@@ -10,7 +10,7 @@ import { type CalculationResponse } from '../lib/calculation-contract';
 import type { Assumption, ExtractionResponse } from '../lib/extraction';
 import { money } from '../lib/workspace-model';
 import { fromProfile } from '../lib/profile';
-import { readRoute, type Reasoning, type Route } from '../lib/reasoning';
+import type { Reasoning } from '../lib/reasoning';
 import s from '../app/chat/chat.module.css';
 
 export function show(a: Pick<Assumption, 'value' | 'unit'>): string {
@@ -41,7 +41,6 @@ export function Understood({ extraction, onPick }: { extraction: ExtractionRespo
     return [...(mine.length ? [{ ...g, key: g.source as string, factors: mine }] : []), ...(saved.length ? [{ ...g, key: 'profile', source: 'profile' as const, title: 'From your profile', factors: saved }] : [])];
   });
   return <div>
-    <RouteBadge route={readRoute(extraction.route)} />
     <p className={s.bubbleText}>{typeof extraction.assistant_message === 'string' && extraction.assistant_message.trim() ? extraction.assistant_message : extraction.goal_summary || 'Here is what I understood.'}</p>
     {groups.map(g => <div key={g.key} className={s.chipGroup}>
       <span className={s.chipCaption} data-source={g.source}>{g.title}</span>
@@ -86,17 +85,6 @@ export function AnswerSupporting({ response, interactive, disabled, onAsk }: { r
   </div>;
 }
 
-// Which way the question went: one of the four models, or free thinking when none fits.
-export function RouteBadge({ route }: { route?: Route }) {
-  if (!route) return null;
-  const matched = route.path === 'model';
-  return <div className={s.route} data-path={route.path}>
-    <span className={s.routeTag}>{matched ? 'Matched model' : 'No model matched'}</span>
-    <strong className={s.routeTitle}>{matched ? route.title : 'Free thinking'}</strong>
-    {route.reason && <p className={s.routeReason}>{route.reason}</p>}
-  </div>;
-}
-
 const HOW: Record<string, string> = { stated: 'you told me', inferred: 'I inferred', profile: 'from your profile' };
 const cleanNote = (note: string) => note.replace(/^(Inferred|From your message):\s*/i, '');
 
@@ -107,7 +95,8 @@ function ReasoningPanel({ r }: { r: Reasoning }) {
     <button type="button" className={s.reasoningToggle} aria-expanded={open} onClick={() => setOpen(v => !v)}>
       <span>How I worked it out</span><span className={s.link}>{open ? 'Hide' : 'Show'}</span></button>
     {open && <ol className={s.stages}>
-      <li><h4 className={s.stageTitle}>Picked a model</h4><RouteBadge route={r.route} /></li>
+      <li><h4 className={s.stageTitle}>Picked a model</h4>
+        <p className={s.routeLine}><strong>{r.route.path === 'model' ? r.route.title : 'Free thinking'}</strong>{r.route.reason && <> · {r.route.reason}</>}</p></li>
       {r.assumptions.length > 0 && <li><h4 className={s.stageTitle}>What I used</h4>
         <ul className={s.usedList}>{r.assumptions.map(a => <li key={a.variable} data-how={a.how}>
           <span className={s.usedLabel}>{factLabel(a.variable)}</span><strong className={s.usedValue}>{factText(a.value, a.unit, a.variable)}</strong>
@@ -169,7 +158,7 @@ function SheetIntro({ profileSummary, onProfile }: { profileSummary?: string; on
     <h3 className={s.sheetSub}>How it goes</h3>
     <ol className={s.steps}><li>I show what I understood</li><li>A calculator does the math</li><li>You change anything, see it move</li></ol>
     {onProfile && <div className={s.stickyNote}>
-      <p>{profileSummary ? <>Using your profile: {profileSummary}</> : 'Tired of typing your income and rent every time? Save them once.'}</p>
+      <p>{profileSummary ? <>Using your profile: {profileSummary}</> : 'Tired of typing your income and monthly commitments every time? Save them once.'}</p>
       <button type="button" onClick={onProfile}>{profileSummary ? 'Edit profile' : 'Set up profile'}</button>
     </div>}
   </div>;
