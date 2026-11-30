@@ -24,12 +24,15 @@ def fact(variable, value, how='stated'):
 
 class FakeLLM:
     """Answers each stage from a script: model, then extraction(s)."""
-    def __init__(self, model, *extractions, free='ANSWER: Here is a free-form answer.'):
-        self.model, self.extractions, self.free = model, list(extractions), free
-        self.stages = []
+    def __init__(self, model, *extractions, free='ANSWER: Here is a free-form answer.', followup='update'):
+        self.model, self.extractions, self.free, self.followup = model, list(extractions), free, followup
+        self.stages, self.payloads = [], []
 
     def call_json(self, system, prompt, *, stage, response_schema=None):
         self.stages.append(stage)
+        self.payloads.append((stage, json.loads(prompt)))
+        if stage == 'model_routing' and 'route a follow-up' in system:
+            return {'kind': self.followup, 'model': self.model, 'reason': 'test'}
         if stage == 'model_routing':
             return {'model': self.model, **({'reason': self.reason} if getattr(self, 'reason', None) else {})}
         if stage == 'factor_extraction':
@@ -38,6 +41,7 @@ class FakeLLM:
 
     def call_text(self, system, prompt, *, stage):
         self.stages.append(stage)
+        self.payloads.append((stage, json.loads(prompt)))
         return self.free
 
 
@@ -114,7 +118,10 @@ class Pipeline(unittest.TestCase):
         llm = FakeLLM('savings_goal', dict(target='affordability_status', facts=[
             fact('monthly_income', 2400), fact('monthly_spending', 1600), fact('available_savings', 900), fact('goal_amount', 2500), fact('months', 4)]))
         _, calc = self.run_case('Can I afford a $2,500 laptop by next March?', llm)
-        self.assertEqual(calc['answer']['headline'], 'Affordability status: Yes. Projected savings: $4,100.00')
+        self.assertEqual(calc['answer']['headline'], 'Yes, you can afford $2,500 in 4 months. You’d have about $4,100 saved, $1,600 more than you need.')
+        self.assertEqual(calc['visuals']['kind'], 'one_time')
+        self.assertEqual(calc['visuals']['funding'], {'goal': 2500.0, 'from_income': 2500.0, 'from_savings': 0.0, 'short': 0.0})
+        self.assertEqual([m['set_aside'] for m in calc['visuals']['timeline']], [800.0, 1600.0, 2400.0, 3200.0])
         reasoning = calc['reasoning']
         self.assertEqual(reasoning['route']['path'], 'model')
         self.assertEqual(reasoning['route']['title'], 'Savings Projection / One Time Affordability')
@@ -164,7 +171,7 @@ class Pipeline(unittest.TestCase):
             fact('items', [{'name': 'pizza', 'amount': 24, 'shared_by': ['Maya', 'me']}, {'name': 'drink', 'amount': 6, 'shared_by': ['me']}])]))
         _, calc = self.run_case('...', llm)
         self.assertEqual(self.result(calc, 'amounts_owed'), {'Maya': '12.00', 'me': '18.00'})
-        self.assertIn('You: $18.00', calc['answer']['headline'])
+        self.assertEqual(calc['answer']['headline'], 'Maya pays $12 and you pay $18.')
 
     def test_BL3_settlement_infers_zero_payments(self):
         llm = FakeLLM('bill_split', dict(target='settlements', facts=[
@@ -191,7 +198,7 @@ class Pipeline(unittest.TestCase):
         _, calc = self.run_case('...', llm)
         self.assertEqual(self.result(calc, 'estimated_payoff_months'), 2)
         self.assertEqual(self.result(calc, 'total_interest'), 15)
-        self.assertEqual(calc['answer']['headline'], 'Estimated payoff months: 2 months. Total interest: $15.00')
+        self.assertEqual(calc['answer']['headline'], 'You’d pay it off in 2 months, paying $15 in interest.')
 
     def test_D3_required_payment(self):
         llm = FakeLLM('debt_repayment', dict(target='required_monthly_payment', facts=[fact('principal_balance', 900), fact('apr', 0), fact('payoff_months', 6)]))
@@ -217,11 +224,60 @@ class Pipeline(unittest.TestCase):
         llm = FakeLLM('debt_repayment', dict(target='estimated_payoff_months', facts=[fact('principal_balance', 5000), fact('monthly_payment', 200)]))
         with TestClient(app) as client, patch.object(gemini_gateway, 'call_json', llm.call_json):
             ex = client.post('/extract', json=dict(user_message='I owe $5,000...', **DATE)).json()
-            llm.model = 'bill_split'
+            llm.model, llm.followup = 'bill_split', 'new'
             llm.extractions.append(dict(target='amounts_owed', facts=[fact('total_bill', 60), fact('participants', 2), fact('split_method', 'equal')]))
             ex = client.post('/correct', json=dict(user_message='I owe $5,000...', previous_extraction=ex, user_correction='Different question: split $60 evenly between 2 of us.', **DATE)).json()
         self.assertEqual(ex['model'], 'bill_split')
         self.assertNotIn('principal_balance', [a['variable'] for a in ex['assumptions']])
+
+    def test_followup_outside_the_models_is_answered_freely_with_the_last_result(self):
+        llm = FakeLLM('savings_goal', dict(target='affordability_status', facts=[
+            fact('monthly_income', 2400), fact('monthly_spending', 1600), fact('available_savings', 900), fact('goal_amount', 2500), fact('months', 4)]),
+            free='ANSWER: Yes, waiting a month would leave more room.', followup='free')
+        with TestClient(app) as client, patch.object(gemini_gateway, 'call_json', llm.call_json), patch.object(gemini_gateway, 'call_text', llm.call_text):
+            ex = client.post('/extract', json=dict(user_message='Can I afford a $2,500 laptop by March?', **DATE)).json()
+            ex = client.post('/correct', json=dict(user_message='Can I afford a $2,500 laptop by March?', previous_extraction=ex,
+                                                   user_correction='Is it smarter to wait for a sale?', **DATE)).json()
+        self.assertEqual(ex['chat_fallback']['kind'], 'answer')
+        self.assertEqual(ex['model'], 'savings_goal')  # the calculation stays available for later follow-ups
+        self.assertEqual(ex['route']['path'], 'free')
+        free_payload = next(p for stage, p in llm.payloads if stage == 'chat_fallback')
+        self.assertEqual(free_payload['previous_calculation']['results']['projected_savings'], 4100.0)
+        self.assertNotIn('factor_extraction', llm.stages[2:])
+
+    def test_how_much_can_i_spend_uses_projected_savings(self):
+        llm = FakeLLM('savings_goal', dict(target='projected_savings', facts=[
+            fact('monthly_income', 2400), fact('monthly_spending', 1600), fact('available_savings', 900), fact('months', 4), fact('goal_description', 'laptop')]))
+        _, calc = self.run_case('How much can I spend on a laptop by March?', llm)
+        self.assertEqual(calc['answer']['headline'], 'You’d have about $4,100 saved in 4 months. That’s the most you could put toward the laptop without borrowing.')
+
+    def test_headlines_are_plain_sentences(self):
+        cases = [
+            ('budget_cash_flow', dict(target='monthly_surplus', facts=[fact('monthly_income', 2400), fact('monthly_spending', 1850)]), 'You have about $550 left each month.'),
+            ('budget_cash_flow', dict(target='affordability_status', facts=[fact('monthly_surplus', 500), fact('replaced_recurring_cost', 1000), fact('recurring_cost', 1400)]),
+             'Yes, it fits your budget. You’d still have about $100 left each month.'),
+            ('savings_goal', dict(target='affordability_status', facts=[fact('available_savings', 750), fact('goal_amount', 900), fact('months', 0)]),
+             'Not quite. You’d have about $750 today, $150 short of $900.'),
+            ('savings_goal', dict(target='required_monthly_savings', facts=[fact('available_savings', 200), fact('goal_amount', 1200), fact('months', 5)]),
+             'You’d need to save $200 a month to reach $1,200 in 5 months.'),
+            ('bill_split', dict(target='amounts_owed', facts=[fact('total_bill', 96), fact('participants', 3), fact('split_method', 'equal')]), 'Each person pays $32.'),
+            ('bill_split', dict(target='settlements', facts=[fact('total_bill', 90), fact('participants', ['Alex', 'Jamie', 'me']), fact('split_method', 'equal'), fact('amounts_paid', {'Alex': 90})]),
+             'Jamie pays Alex $30 and you pay Alex $30.'),
+            ('debt_repayment', dict(target='required_monthly_payment', facts=[fact('principal_balance', 900), fact('apr', 0), fact('payoff_months', 6)]),
+             'You’d need to pay $150 a month to clear it in 6 months.'),
+        ]
+        for model, extraction, expected in cases:
+            with self.subTest(expected):
+                _, calc = self.run_case('...', FakeLLM(model, extraction))
+                self.assertEqual(calc['answer']['headline'], expected)
+                self.assertNotIn('status', calc['answer']['headline'].lower())
+
+    def test_budget_change_has_before_and_after_charts(self):
+        llm = FakeLLM('budget_cash_flow', dict(target='affordability_status', facts=[
+            fact('monthly_income', 3000), fact('monthly_spending', 2500), fact('replaced_recurring_cost', 1000), fact('recurring_cost', 1400)]))
+        _, calc = self.run_case('Can I move to a $1,400 apartment?', llm)
+        self.assertEqual(calc['visuals']['kind'], 'recurring')
+        self.assertEqual(calc['visuals']['budget_after']['goal'], 400.0)
 
     def test_unknown_inputs_and_bad_values_are_dropped(self):
         facts = penny_pipeline._clean('debt_repayment', [fact('principal_balance', '$1,000'), fact('apr', '12%'), fact('goal_amount', 5), fact('monthly_payment', -3)])

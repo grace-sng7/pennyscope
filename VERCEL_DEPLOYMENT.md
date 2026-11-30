@@ -28,8 +28,13 @@ PENNYSCOPE_LLM_PROVIDER=bedrock
 AWS_ACCESS_KEY_ID=<your Bedrock IAM access key ID>
 AWS_SECRET_ACCESS_KEY=<your Bedrock IAM secret access key>
 AWS_REGION=us-east-1
-BEDROCK_MODEL_ID=us.meta.llama3-3-70b-instruct-v1:0
+BEDROCK_MODEL_ID=deepseek.v3-v1:0
+BEDROCK_REGION=us-west-2
 ```
+
+`BEDROCK_REGION` is the region used for Bedrock calls only (it falls back to
+`AWS_REGION`). DeepSeek V3 (`deepseek.v3-v1:0`) is offered in us-west-2 and
+us-east-2 but not us-east-1, so it must be set when using that model.
 
 Use the same model/profile and region as the working local backend. Do not copy
 credentials into the repository. If using temporary AWS credentials, also set

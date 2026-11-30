@@ -352,7 +352,11 @@ export default function ChatApp({ resumeId }: { resumeId?: string }) {
         if (now && was && now.model !== was.model) { push({ role: 'bot', kind: 'understood', extraction: next }); await proceed(next); return; }
         // A scoped approach has no registered extraction fields to diff, but
         // its conversation still contains meaningful corrections to calculate.
-        if (!diff.length && !q && next.model) { bot('Thanks, I’ve noted that. Nothing I use in the numbers changed.'); return; }
+        // A follow-up can ask for a different result from the same numbers ("what's the most I could spend?"):
+        // that still needs a new calculation even though no input changed.
+        const sameResult = next.target_variable === before.target_variable
+          && JSON.stringify(next.supporting_targets ?? []) === JSON.stringify(before.supporting_targets ?? []);
+        if (!diff.length && !q && next.model && sameResult) { bot('Thanks, I’ve noted that. Nothing I use in the numbers changed.'); return; }
         bot(diff.length ? `Got it. ${diff.join(' · ')}` : 'Thanks, I’ve noted that.');
         await proceed(next);
       };

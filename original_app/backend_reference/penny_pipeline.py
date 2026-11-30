@@ -12,8 +12,10 @@
 Responses keep the existing /extract, /correct, /calculate wire shapes.
 """
 import json
+import logging
 import re
 import sys
+from datetime import date
 from decimal import Decimal
 from pathlib import Path
 
@@ -23,8 +25,10 @@ except ImportError:  # local checkout: the calculator lives at the repository ro
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     import financial_tools as ft
 
+import answer_presentation
 import gemini_gateway
 
+LOGGER = logging.getLogger(__name__)
 M, D, MONTHS, PCT, TEXT = '$/month', '$', 'months', '%', None
 
 # Inputs per model: variable -> (unit, description shown to the extraction LLM).
@@ -111,6 +115,32 @@ TARGET_UNITS = {'monthly_surplus': M, 'projected_surplus': M, 'affordability_sta
                 'settlements': TEXT, 'estimated_payoff_months': MONTHS, 'required_monthly_payment': M,
                 'monthly_interest': D, 'total_interest': D, 'total_repayment': D, 'spending_change': M}
 
+# What each result means, so the LLM can tell whether a question is one of these calculations.
+TARGET_HELP = {
+    'monthly_surplus': 'money left each month after current spending',
+    'projected_surplus': 'money left each month after a change in a recurring cost or income',
+    'affordability_status': 'whether something fits (a recurring cost in the budget, or a purchase/goal by a date)',
+    'projected_savings': 'how much will be saved by a time; also the most someone could spend or a goal amount they could reach by then',
+    'required_monthly_savings': 'how much to save each month to reach a goal by a date',
+    'months_to_goal': 'how many months until a goal is reached',
+    'amounts_owed': 'how much each person owes for a shared bill',
+    'settlements': 'who pays whom, and how much, to settle up',
+    'estimated_payoff_months': 'how many months to pay off a debt',
+    'required_monthly_payment': 'the monthly payment needed to clear a debt by a deadline',
+    'monthly_interest': 'interest charged in a month',
+    'total_interest': 'total interest paid over the payoff',
+    'total_repayment': 'principal plus total interest',
+}
+
+
+def _targets_text(model):
+    return '; '.join(f'{t} ({TARGET_HELP.get(t, t)})' for t in MODELS[model]['targets'])
+
+
+def _models_text():
+    return '\n'.join(f'- {k}: {v["use_when"]} Results it computes: {_targets_text(k)}.' for k, v in MODELS.items())
+
+
 # One focused question per missing input (wording from the exemplar sheet where given).
 QUESTIONS = {
     'monthly_income': 'How much do you take home each month?',
@@ -138,10 +168,10 @@ QUESTIONS = {
 CLASSIFY_PROMPT = '''You decide which Penny Scope financial model a user's question belongs to.
 Choose by the user's intent, not keywords. The models:
 {models}
-If the question fits none of them (e.g. investing, taxes, dated cash timing, general money advice),
-return "none". Missing numbers are NOT a reason for "none": still choose the model.
-When an active question is given, a follow-up that only supplies or changes facts, or asks a
-what-if about it, keeps the active model.
+The models are calculators that help answer a question; they are not limits on what the user may ask.
+Choose a model only when the user's question is answered by one of that model's results.
+If it fits none of them (e.g. investing, taxes, dated cash timing, general money advice, or a result
+none of the models compute), return "none". Missing numbers are NOT a reason for "none".
 Also give a one-sentence reason the user can read, e.g. "You're asking whether savings plus monthly
 leftover can cover a one-time purchase by a date."
 Return JSON only: {{"model": "budget_cash_flow" | "savings_goal" | "bill_split" | "debt_repayment" | "none", "reason": "..."}}'''
@@ -152,6 +182,8 @@ Inputs you may fill (variable: unit, meaning):
 {inputs}
 Targets (the result the user wants): {targets}
 Rules:
+- "How much can I spend/afford on X by <date>" or "what goal amount could I reach" is projected_savings,
+  with goal_description set and no goal_amount.
 - Pick target = the single result the user asks for; supporting_targets = any other listed targets they ALSO ask for.
 - Only include inputs the user gave or that follow directly from their words. Never guess personal finances.
   Unknown inputs are simply left out.
@@ -160,8 +192,22 @@ Rules:
 - Latest corrections override earlier facts. Answers to a question fill the input that question asked for.
 Return JSON only: {{"target": "...", "supporting_targets": [], "facts": [{{"variable": "...", "value": ..., "how": "stated"|"inferred", "note": "short quote or reason"}}], "summary": "one sentence restating the goal"}}'''
 
-FREE_PROMPT = '''You are Penny Scope, a friendly personal finance helper. This question is outside the four
-calculators (budget, savings, bill splitting, debt), so think it through freely, using the user's numbers.
+FOLLOWUP_PROMPT = '''You route a follow-up message in a Penny Scope chat. The four calculators:
+{models}
+The conversation is working on the "{title}" calculation, whose results are: {targets}.
+The calculators are tools, not limits: the user can ask anything.
+Decide what the latest message is:
+- "update": it gives, answers or corrects a number or detail for THIS calculation, asks a what-if that
+  changes one of its inputs, or asks for another of its results listed above.
+- "new": a different question that one of the OTHER calculators answers. Give that model.
+- "free": anything else: questions about the answer, why/how, advice, comparisons, or a result none of
+  the calculators compute.
+Also give a one-sentence reason the user can read.
+Return JSON only: {{"kind": "update" | "new" | "free", "model": "<model id, only when kind is new>", "reason": "..."}}'''
+
+FREE_PROMPT = '''You are Penny Scope, a friendly personal finance helper. Think this question through freely,
+using the user's numbers. If "previous_calculation" is given, it is the result already shown to the user:
+build on its numbers rather than redoing them differently, and answer the latest message.
 If a personal fact you truly need is missing, ask ONE short question instead.
 Plain text only: no markdown, no asterisks, no headings, no tables, no JSON. Lay an answer out in this order:
 a one or two sentence answer; a blank line; "Assumptions:" then each assumption on its own line starting
@@ -172,6 +218,8 @@ Start with exactly ANSWER: or QUESTION:, then your reply.'''
 
 EXPLAIN_PROMPT = '''You explain a finished Penny Scope calculation to the user in 2-4 short, friendly sentences
 (second person). Use ONLY the numbers given in "results" and "inputs"; never compute or introduce new numbers.
+"inputs" are the latest values: if they differ from numbers in "question", the user has changed them since, so use
+the inputs. Agree with "answer", the headline already shown above your text.
 Then give 2 short what-if follow-ups the user might type, each changing one input.
 Return JSON only: {"text": "...", "suggestions": ["...", "..."]}'''
 
@@ -180,18 +228,39 @@ def _call_json(system, payload, stage, schema):
     return gemini_gateway.call_json(system, json.dumps(payload, default=str), stage=stage, response_schema=schema)
 
 
-def route(question, *, active_model=None, active_question=None):
+def route(question, *, active_model=None, active_question=None, history=None):
     """Which model fits, and a short reason the UI can show."""
-    models = '\n'.join(f'- {k}: {v["use_when"]}' for k, v in MODELS.items())
+    models = _models_text()
     schema = {'type': 'object', 'properties': {'model': {'type': 'string', 'enum': [*MODELS, 'none']},
                                                'reason': {'type': 'string'}}, 'required': ['model']}
     payload = {'question': question}
     if active_model:
         payload.update(active_model=active_model, active_question=active_question)
+    if history:
+        payload['conversation'] = history[-8:]
     raw = _call_json(CLASSIFY_PROMPT.format(models=models), payload, 'model_routing', schema)
     model = raw.get('model') if raw.get('model') in MODELS else 'none'
     reason = raw.get('reason') if isinstance(raw.get('reason'), str) else ''
     return route_info(model, reason.strip())
+
+
+def route_followup(model, message, *, question, facts, last=None, history=None):
+    """For a follow-up in an active calculation: update it, start another model, or think freely."""
+    schema = {'type': 'object', 'properties': {'kind': {'type': 'string', 'enum': ['update', 'new', 'free']},
+                                               'model': {'type': 'string'}, 'reason': {'type': 'string'}},
+              'required': ['kind']}
+    payload = {'original_question': question, 'latest_message': message,
+               'known_facts': {k: v['value'] for k, v in facts.items()}, 'conversation': (history or [])[-8:]}
+    if last:
+        payload['last_result'] = last
+    system = FOLLOWUP_PROMPT.format(models=_models_text(), title=MODELS[model]['title'], targets=_targets_text(model))
+    raw = _call_json(system, payload, 'model_routing', schema)
+    kind = raw.get('kind') if raw.get('kind') in ('update', 'new', 'free') else 'free'
+    new = raw.get('model') if raw.get('model') in MODELS else None
+    if kind == 'new' and (new is None or new == model):
+        kind = 'update' if new == model else 'free'
+    reason = (raw.get('reason') or '').strip() if isinstance(raw.get('reason'), str) else ''
+    return kind, (new if kind == 'new' else model), reason
 
 
 def classify(question, **kwargs):
@@ -228,10 +297,14 @@ def _extract_raw(model, question, *, reference_date, correction=None, previous=N
     return _call_json(system, payload, 'factor_extraction', schema)
 
 
-def free_think(question, facts=(), correction=None):
+def free_think(question, facts=(), correction=None, *, previous=None, history=None):
     """Default path when no model fits: the LLM reasons the answer out directly."""
     payload = {'question': question, 'latest_user_message': correction,
                'known_facts': {f['variable']: f['value'] for f in facts if f.get('value') is not None}}
+    if previous:
+        payload['previous_calculation'] = previous
+    if history:
+        payload['conversation'] = history[-8:]
     try:
         text = gemini_gateway.call_text(FREE_PROMPT, json.dumps(payload, default=str), stage='chat_fallback').strip()
     except Exception:
@@ -410,24 +483,59 @@ def _from_raw(model, raw, previous, question, history, matched=None):
     return _extraction_response(model, target, supporting, facts, question, raw.get('summary'), history, matched)
 
 
+PERSONAL = ('monthly_income', 'monthly_spending', 'monthly_surplus', 'available_savings')
+
+
+def _last_result(model, target, supporting, facts):
+    """The answer already shown for this calculation, if its inputs are complete."""
+    if model not in MODELS or target not in MODELS[model]['targets'] or missing_inputs(model, target, facts, supporting):
+        return None
+    try:
+        results = run_formulas(model, target, facts, supporting)
+        return {'model': MODELS[model]['title'], 'answer': headline(model, target, facts, results),
+                'results': {k: _plain(v) for k, v in results.items()}}
+    except (ValueError, TypeError, KeyError, ArithmeticError):
+        return None
+
+
+def _free_followup(previous_extraction, question, correction, history, matched, facts, last):
+    """Answer freely, but keep the calculation in context so later follow-ups can still update it."""
+    response = {k: v for k, v in previous_extraction.items() if k != 'chat_fallback'}
+    response.update(route=matched, selection_state=dict(model=previous_extraction.get('model'), active_question=question,
+                                                       history=history[-12:]),
+                    chat_fallback=free_think(question, list(facts.values()), correction, previous=last, history=history))
+    return response
+
+
 def correct(question, reference_date, previous_extraction, correction, *, profile=None):
     state = previous_extraction.get('selection_state') or {}
     history = [*(state.get('history') or [{'role': 'user', 'content': question}]), {'role': 'user', 'content': correction}]
     active = previous_extraction.get('model') if previous_extraction.get('model') in MODELS else None
-    matched = route(correction, active_model=active, active_question=question)
-    model = matched['model']
-    if model == active and previous_extraction.get('route'):
-        matched = previous_extraction['route']  # same question: keep the original match and its reason
     previous = {a['variable']: a for a in previous_extraction.get('assumptions', []) if a.get('value') is not None}
-    if model == 'none':
-        return _free_response(question, previous, correction, history, matched)
-    if model != active:  # a new question: start fresh with its own model
-        question, previous, history = correction, {}, [{'role': 'user', 'content': correction}]
-        raw = _extract_raw(model, question, reference_date=reference_date, profile=profile)
-    else:
-        previous = {k: v for k, v in previous.items() if k in MODELS[model]['inputs']}
-        raw = _extract_raw(model, question, reference_date=reference_date, correction=correction, previous=previous, profile=profile)
-    return _from_raw(model, raw, previous, question, history, matched)
+    if active is None:
+        # No calculation yet (the chat started with free thinking): route the new message from scratch.
+        matched = route(correction, active_question=question, history=history)
+        if matched['model'] == 'none':
+            return _free_response(question, previous, correction, history, matched)
+        model, question = matched['model'], correction
+        keep = {k: v for k, v in previous.items() if k in MODELS[model]['inputs']}
+        raw = _extract_raw(model, question, reference_date=reference_date, previous=keep or None, profile=profile)
+        return _from_raw(model, raw, keep, question, history, matched)
+    target = previous_extraction.get('target_variable')
+    supporting = previous_extraction.get('supporting_targets') or []
+    last = _last_result(active, target, supporting, previous)
+    kind, model, reason = route_followup(active, correction, question=question, facts=previous, last=last, history=history)
+    if kind == 'free':
+        return _free_followup(previous_extraction, question, correction, history, route_info('none', reason), previous, last)
+    if kind == 'new':  # a different calculation: carry over personal figures only
+        question = correction
+        keep = {k: v for k, v in previous.items() if k in PERSONAL and k in MODELS[model]['inputs']}
+        raw = _extract_raw(model, question, reference_date=reference_date, previous=keep or None, profile=profile)
+        return _from_raw(model, raw, keep, question, history, route_info(model, reason))
+    matched = previous_extraction.get('route') or route_info(active)
+    previous = {k: v for k, v in previous.items() if k in MODELS[active]['inputs']}
+    raw = _extract_raw(active, question, reference_date=reference_date, correction=correction, previous=previous, profile=profile)
+    return _from_raw(active, raw, previous, question, history, matched)
 
 
 # --------------------------------------------------------------- formulas
@@ -684,6 +792,137 @@ def worked_steps(model, target, facts, results, supporting=()):
     return steps
 
 
+def _and(parts):
+    parts = [p for p in parts if p]
+    text = parts[0] if len(parts) == 1 else ', '.join(parts[:-1]) + ' and ' + parts[-1]
+    return text[:1].upper() + text[1:]
+
+
+def _pays(name, amount, to=None):
+    """"Maya pays $12" / "you pay $18" (lowercase so it reads mid-sentence; _and capitalises the start)."""
+    me = str(name).lower() == 'me'
+    payee = '' if to is None else (' you' if str(to).lower() == 'me' else f' {to}')
+    return f'{"you pay" if me else f"{name} pays"}{payee} {_m(amount)}'
+
+
+def _months_text(n):
+    return f'{n} month{"" if str(n) == "1" else "s"}'
+
+
+def headline(model, target, facts, results, supporting=()):
+    """The main answer as a plain sentence, built from the formula results."""
+    g = lambda n: _value(facts, n)
+    r = results
+    if model == 'savings_goal':
+        goal, desc, months = g('goal_amount'), g('goal_description'), g('months')
+        thing = (f'the {_m(goal)} {desc}' if desc else _m(goal)) if goal is not None else (f'the {desc}' if desc else 'your goal')
+        when = 'today' if months == 0 else f'in {_months_text(months)}' if months else 'by then'
+        if g('deposit_amount') is not None and g('deposit_count') is not None:
+            when = f'after {g("deposit_count")} {g("deposit_frequency") or ""} deposits'.replace('  ', ' ')
+        if target == 'affordability_status':
+            proj, short = r['projected_savings'], r['shortfall']
+            if r['affordability_status'] == 'Yes':
+                spare = _m(proj - ft.D(goal))
+                if months == 0:
+                    return f'Yes, you can afford {thing} today, with {spare} left afterwards.'
+                return f'Yes, you can afford {thing} {when}. You’d have about {_m(proj)} saved, {spare} more than you need.'
+            return f'Not quite. You’d have about {_m(proj)} {when}, {_m(short)} short of {thing}.'
+        if target == 'projected_savings':
+            text = f'You’d have about {_m(r["projected_savings"])} saved {when}.'
+            if desc:
+                text += f' That’s the most you could put toward the {desc} without borrowing.'
+            return text
+        if target == 'required_monthly_savings':
+            return f'You’d need to save {_m(r["required_monthly_savings"])} a month to reach {_m(goal)} {when}.'
+        if target == 'months_to_goal':
+            n = r['months_to_goal']
+            if isinstance(n, str):
+                return f'At that rate you wouldn’t reach {thing}: nothing is being added each month.'
+            return f'You’d reach {thing} in {_months_text(n)}.' if n else f'You can already cover {thing} with what you have.'
+    if model == 'budget_cash_flow':
+        if target == 'monthly_surplus':
+            s = r['monthly_surplus']
+            return f'You have about {_m(s)} left each month.' if s >= 0 else f'You’re spending about {_m(-s)} more than you bring in each month.'
+        p = r['projected_surplus']
+        if target == 'projected_surplus':
+            return f'You’d have about {_m(p)} left each month after the change.' if p >= 0 else f'You’d be about {_m(-p)} short each month after the change.'
+        return f'Yes, it fits your budget. You’d still have about {_m(p)} left each month.' if p >= 0 else \
+            f'No, it doesn’t fit your budget. You’d be about {_m(-p)} short each month.'
+    if model == 'bill_split':
+        if target == 'settlements':
+            t = r['settlements']
+            if not t:
+                return 'Everyone’s already square: nobody owes anybody.'
+            return _and([_pays(x['from'], x['amount'], x['to']) for x in t]) + '.'
+        owed = r['amounts_owed']
+        if len(set(owed.values())) == 1:
+            return f'Each person pays {_m(next(iter(owed.values())))}.'
+        return _and([_pays(p, v) for p, v in owed.items()]) + '.'
+    if model == 'debt_repayment':
+        ti = r.get('total_interest')
+        if target == 'estimated_payoff_months':
+            n = r['estimated_payoff_months']
+            if isinstance(n, str):
+                return f'That payment won’t pay it off: it doesn’t cover the {_m(r["monthly_interest"])} of monthly interest.'
+            return f'You’d pay it off in {_months_text(n)}' + (f', paying {_m(ti)} in interest.' if isinstance(ti, Decimal) else '.')
+        if target == 'required_monthly_payment':
+            return f'You’d need to pay {_m(r["required_monthly_payment"])} a month to clear it in {_months_text(g("payoff_months"))}.'
+        if target == 'monthly_interest':
+            return f'This month’s interest would be about {_m(r["monthly_interest"])}.'
+        if target == 'total_interest':
+            return f'You’d pay about {_m(ti)} in interest in total.' if isinstance(ti, Decimal) else 'With that payment the balance never gets paid off.'
+        if target == 'total_repayment':
+            tr = r.get('total_repayment')
+            return f'You’d repay about {_m(tr)} in total.' if isinstance(tr, Decimal) else 'With that payment the balance never gets paid off.'
+    return '. '.join(f'{n.replace("_", " ").capitalize()}: {_show(n, r[n])}' for n in [target, *supporting] if n in r)
+
+
+_PERIOD = {'weekly': 'week', 'week': 'week', 'daily': 'day', 'day': 'day', 'monthly': 'month', 'month': 'month'}
+
+
+def build_visuals(model, target, facts, results):
+    """Charts for the answer (Grace's funding/budget/timeline/options figures). Display only."""
+    g = lambda n: _value(facts, n)
+    D = ft.D
+    if model == 'savings_goal':
+        start = D(g('available_savings') or 0)
+        if g('deposit_amount') is not None and g('deposit_count') is not None:
+            period, count, amount = _PERIOD.get(str(g('deposit_frequency') or 'weekly').lower()), int(D(g('deposit_count'))), D(g('deposit_amount'))
+            if not period or not 0 < count <= 60:
+                return None
+            return dict(kind='deposits', period=period, start=float(start), amount=float(amount),
+                        timeline=[dict(deposit=i, balance=float(start + amount * i)) for i in range(1, count + 1)])
+        income, spending = g('monthly_income'), g('monthly_spending')
+        if g('monthly_contribution') is not None:
+            contribution = D(g('monthly_contribution'))
+        elif income is not None and spending is not None:
+            contribution = D(income) - D(spending)
+        else:
+            contribution = None
+        inputs = {'current_savings': start, 'months': g('months'), 'target': g('goal_amount'),
+                  'monthly_income': income}
+        actual = {'monthly_savings': contribution, 'monthly_spending': D(spending) if spending is not None else None,
+                  'monthly_surplus': D(income) - D(spending) if income is not None and spending is not None else None}
+        value = results.get(target)
+        if target == 'months_to_goal' and not isinstance(value, int):
+            return None
+        presentation_target = target if target in ('required_monthly_savings', 'months_to_goal') else 'projected_savings'
+        if presentation_target == 'projected_savings' and contribution is None and g('months') != 0:
+            return None
+        return answer_presentation.savings(inputs, actual, presentation_target, value, facts, date.today().isoformat())
+    if model == 'budget_cash_flow':
+        income, spending = g('monthly_income'), g('monthly_spending')
+        surplus = results['monthly_surplus']
+        actual = {'monthly_surplus': surplus, 'monthly_income': income, 'monthly_spending': spending}
+        if 'projected_surplus' in results:
+            inputs = {} if income is not None and spending is not None else {'monthly_surplus': surplus}
+            return answer_presentation.recurring(inputs, actual, 'projected_surplus', results['projected_surplus'])
+        if income is not None and spending is not None:
+            now = answer_presentation.budget(D(income), D(spending), D(0))
+            return dict(kind='recurring', budget_now=now, options=[]) if now else None
+    return None  # bill splitting and debt have no charts yet
+
+
 def reasoning_assumptions(facts):
     return [dict(variable=f['variable'], value=f['value'], unit=f.get('unit'),
                  how='profile' if 'profile' in str(f.get('source_detail', '')).lower() else f['source'],
@@ -732,13 +971,6 @@ def calculate(req):
         results = run_formulas(model, target, facts, supporting)
     except (ValueError, TypeError, KeyError, ArithmeticError) as exc:
         return {'status': 'needs_input', 'message': f'I couldn’t run the {spec["title"]} formulas with these inputs ({exc}). Please check the numbers on the working sheet.'}
-    shown = [target, *[t for t in supporting if t in results]]
-    if target == 'affordability_status' and 'shortfall' in results:
-        # A $0.00 shortfall says nothing; show the projected balance when it is affordable.
-        shown.append('shortfall' if results['shortfall'] > 0 else 'projected_savings')
-    if target == 'projected_surplus' or target == 'affordability_status':
-        shown += [n for n in ('spending_change', 'projected_surplus') if n in results and n not in shown]
-    headline = '. '.join(f'{n.replace("_", " ").capitalize()}: {_show(n, results[n])}' for n in shown if n in results)
     factors = [dict(variable=f['variable'], value=f['value'], unit=f.get('unit'), role='known', source=f['source'],
                     source_detail=f.get('source_detail') or 'From your message', relevant=True) for f in facts.values()]
     for name, value in results.items():
@@ -747,17 +979,24 @@ def calculate(req):
         factors.append(dict(variable=name, value=_plain(value), unit=TARGET_UNITS.get(name), role='derived', source='inferred',
                             source_detail=f'Calculated with the {spec["title"]} formulas.', relevant=True))
     response = {'status': 'ready', 'model': model, 'target_variable': target, 'factors': factors,
-                'answer': {'headline': headline},
+                'answer': {'headline': headline(model, target, facts, results, supporting)},
                 'explanations': [{'label': spec['title'] + ' formulas', 'text': ' '.join(spec['formulas'])}],
                 'limitations': LIMITATIONS[model]}
     try:
         steps = worked_steps(model, target, facts, results, supporting)
     except Exception:  # the steps are a display aid; never lose the answer over them
         steps = []
+    try:
+        visuals = build_visuals(model, target, facts, results)
+        if visuals:
+            response['visuals'] = visuals
+    except Exception:  # charts are optional; the answer stands without them
+        LOGGER.warning('visuals_failed model=%s target=%s', model, target)
     response['reasoning'] = dict(route=meta.get('route') or route_info(model), assumptions=reasoning_assumptions(facts),
                                  steps=steps, notes=LIMITATIONS[model])
     try:
         raw = _call_json(EXPLAIN_PROMPT, {'question': req.get('original_question'), 'model': spec['title'],
+                                          'answer': response['answer']['headline'],
                                           'inputs': {k: v['value'] for k, v in facts.items()},
                                           'results': {k: _plain(v) for k, v in results.items()}}, 'main_calculation',
                          {'type': 'object', 'properties': {'text': {'type': 'string'}, 'suggestions': {'type': 'array', 'items': {'type': 'string'}}},

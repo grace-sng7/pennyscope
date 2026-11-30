@@ -105,7 +105,8 @@ function buildAnswer(headline: string, detail: string | undefined, parameters: E
 // provided its last balance agrees with Main. Keep mismatching plots hidden.
 function presentationVisuals(w: Record<string, unknown>) {
  const visuals=readVisuals(w.visuals),verification=w.verification && typeof w.verification==='object' ? w.verification as Record<string, unknown> : undefined;
- if(verification?.status==='matched')return visuals;
+ // The four-model pipeline computes every figure in Python and sends no verification: its charts are shown as is.
+ if(!verification||verification.status==='matched')return visuals;
  if(verification?.status==='unverified'&&visuals?.kind==='deposits'&&typeof verification.main_value==='number'&&Math.abs(visuals.timeline.at(-1)!.balance-verification.main_value)<.005)return visuals;
  return undefined;
 }

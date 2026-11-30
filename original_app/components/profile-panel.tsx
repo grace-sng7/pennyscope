@@ -4,11 +4,11 @@ import { useEffect, useRef, useState } from 'react';
 import type { Profile } from '../lib/profile';
 import s from '../app/chat/chat.module.css';
 
-type Field = 'income' | 'rent' | 'otherExpenses' | 'savings';
+type Field = 'income' | 'commitments' | 'otherExpenses' | 'savings';
 const FIELDS: [Field, string, string][] = [
   ['income', 'Monthly income', 'After tax, from all sources'],
-  ['rent', 'Monthly rent', 'Including utilities, if you pay them'],
-  ['otherExpenses', 'Other monthly spending', 'Food, phone, transport, subscriptions…'],
+  ['commitments', 'Monthly commitments', 'Rent, bills, loan payments and subscriptions you pay every month'],
+  ['otherExpenses', 'Other monthly spending', 'Food, transport, going out…'],
   ['savings', 'Current savings', 'Optional'],
 ];
 

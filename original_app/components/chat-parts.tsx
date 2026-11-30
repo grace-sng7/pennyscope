@@ -169,7 +169,7 @@ function SheetIntro({ profileSummary, onProfile }: { profileSummary?: string; on
     <h3 className={s.sheetSub}>How it goes</h3>
     <ol className={s.steps}><li>I show what I understood</li><li>A calculator does the math</li><li>You change anything, see it move</li></ol>
     {onProfile && <div className={s.stickyNote}>
-      <p>{profileSummary ? <>Using your profile: {profileSummary}</> : 'Tired of typing your income and rent every time? Save them once.'}</p>
+      <p>{profileSummary ? <>Using your profile: {profileSummary}</> : 'Tired of typing your income and monthly commitments every time? Save them once.'}</p>
       <button type="button" onClick={onProfile}>{profileSummary ? 'Edit profile' : 'Set up profile'}</button>
     </div>}
   </div>;
