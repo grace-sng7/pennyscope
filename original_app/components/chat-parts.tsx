@@ -83,10 +83,16 @@ function summaryFactors(extraction: ExtractionResponse, math?: CalculationRespon
   return { factors: [...factors.values()], preview };
 }
 
+function summaryTarget(extraction: ExtractionResponse, math?: CalculationResponse | null) {
+  const target = math?.target_variable ?? extraction.target_variable;
+  return target === 'monthly_surplus' && extraction.monthly_surplus_clarified ? undefined : target;
+}
+
 // Clicking a chip pre-fills the composer so corrections happen in conversation.
 export function Understood({ extraction, math, onPick }: { extraction: ExtractionResponse; math?: CalculationResponse | null; onPick: (text: string) => void }) {
   const { factors, preview } = summaryFactors(extraction, math);
-  const groups = categorizedFactors(factors.filter(f => f.variable !== 'goal_description'), math?.target_variable ?? extraction.target_variable);
+  const target = summaryTarget(extraction, math);
+  const groups = categorizedFactors(factors.filter(f => f.variable !== 'goal_description'), target);
   return <div>
     <p className={s.bubbleText}>{typeof extraction.assistant_message === 'string' && extraction.assistant_message.trim() ? extraction.assistant_message : extraction.goal_summary || 'Here is what I understood.'}</p>
     {preview && <p className={s.bubbleText}>I calculated that you have about {money(Math.abs(preview.surplus))} {preview.surplus < 0 ? 'more in spending than income' : 'left'} each month ({money(preview.income)} − {money(preview.spending)}). If your income and spending stay about the same, {preview.projected < 0 ? 'your savings could decrease by about' : 'you could set aside about'} {money(Math.abs(preview.projected))} over {preview.months} {preview.months === 1 ? 'month' : 'months'}.</p>}
@@ -178,7 +184,7 @@ export function WorkingSheet({ extraction, math, profileSummary, onProfile, intr
   return <aside className={s.sheet} aria-label="Working sheet">
     <h2>Working sheet</h2>
     {!extraction ? intro && <SheetIntro profileSummary={profileSummary} onProfile={onProfile} /> :
-      categorizedFactors(factors, math?.target_variable ?? extraction.target_variable).map(group =>
+      categorizedFactors(factors, summaryTarget(extraction, math)).map(group =>
         <section key={group.source} className={s.sheetGroup}>
           <h3><span className={`${s.dot} ${s[group.source === 'profile' ? 'fromProfile' : group.source]}`} aria-hidden="true" /> {group.title}</h3>
           <ul aria-label={group.title}>{group.factors.map(a => <li key={a.variable} data-source={group.source} title={`${group.title}: ${a.source_detail}`}>

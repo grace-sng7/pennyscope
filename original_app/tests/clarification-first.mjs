@@ -61,3 +61,105 @@ try{
  if(todayTree)await act(async()=>todayTree.unmount());
 }
 console.log('PASS: $750 toward a $900 purchase today reaches Main’s answer card without income, expenses or a repeated zero-month deadline question.');
+
+const surplus = 'monthly_surplus';
+const income = 'monthly_income';
+const spending = 'monthly_spending';
+const budgetFact = (variable, value, evidence) => ({
+ variable, value, unit: '$/month', source: value === null ? 'missing' : 'stated',
+ source_detail: evidence ? 'From your saved profile' : 'Supplied', ...(evidence ? { evidence } : {}),
+});
+const budgetExtraction = (facts = []) => {
+ const assumptions = [...facts, budgetFact(surplus, null)];
+ return {
+  model: 'budget_cash_flow', target_variable: surplus, assumptions,
+  factors: assumptions.map(f => ({ ...f, role: f.value === null ? 'missing' : 'known' })),
+  clarification_questions: [{ target_variable: surplus, question: 'How much is left each month?', why_it_matters: 'Needed for your budget.', required: true }],
+  goal_summary: 'Work out your monthly surplus.', confidence_note: '',
+ };
+};
+
+const oldStorage = globalThis.localStorage;
+async function surplusCase({ path, facts = [], profile, answers = [], skip = false, natural = false, expected }) {
+ const calls = [];
+ let budgetTree;
+ globalThis.localStorage = {
+  getItem: key => key === 'pennyscope-profile-v1' && profile ? JSON.stringify(profile) : null,
+  setItem() {},
+ };
+ globalThis.fetch = async (url, options) => {
+  const action = url.split('/').at(-1);
+  calls.push(action);
+  if (action === 'extract') return { ok: true, json: async () => budgetExtraction(facts) };
+  const request = JSON.parse(options.body);
+  if (action === 'correct') {
+   assert.ok(natural);
+   assert.match(request.user_correction, /after rent and bills I have \$325 left/i);
+   const stated = budgetFact(surplus, 325);
+   return { ok: true, json: async () => ({
+    ...budgetExtraction(), assumptions: [stated], factors: [{ ...stated, role: 'known' }], clarification_questions: [],
+   }) };
+  }
+  assert.equal(action, 'calculate');
+  const inputs = request.assumptions.filter(f => f.value !== null);
+  const direct = inputs.find(f => f.variable === surplus);
+  assert.equal(direct?.value ?? null, path === 'work' ? null : expected);
+  if (path === 'work') {
+   assert.equal(inputs.find(f => f.variable === income)?.value, 2500);
+   assert.equal(inputs.find(f => f.variable === spending)?.value, 1800);
+   if (profile) assert.equal(inputs.find(f => f.variable === spending)?.evidence?.source, 'profile');
+  }
+  const factors = inputs.map(f => ({ ...f, role: 'known' }));
+  if (!direct) factors.push({ ...budgetFact(surplus, expected), role: 'derived', source: 'inferred' });
+  return { ok: true, json: async () => ({
+   status: 'ready', model: 'budget_cash_flow', target_variable: surplus, factors, answer: { headline: 'Here is your budget.' },
+  }) };
+ };
+ try {
+  console.error = () => {};
+  await act(async () => { budgetTree = renderer.create(React.createElement(ChatApp)); });
+  const submit = async value => {
+   await act(async () => budgetTree.root.findByType('textarea').props.onChange({ target: { value } }));
+   await act(async () => budgetTree.root.findByType('form').props.onSubmit({ preventDefault() {} }));
+  };
+  const click = async label => {
+   const button = budgetTree.root.findAllByType('button').find(node => node.props.children === label);
+   assert.ok(button, label);
+   await act(async () => button.props.onClick());
+  };
+  await submit('Can you work out my monthly surplus?');
+  assert.ok(budgetTree.root.findAllByType('button').some(node => node.props.children === 'I know my monthly surplus'));
+  assert.ok(budgetTree.root.findAllByType('button').some(node => node.props.children === 'Help me work it out'));
+  if (path) await click(path === 'direct' ? 'I know my monthly surplus' : 'Help me work it out');
+  for (const [question, value] of answers) {
+   assert.match(JSON.stringify(budgetTree.toJSON()), question);
+   await submit(value);
+  }
+  if (skip) {
+   await click('Not sure, skip this');
+   assert.deepEqual(calls, ['extract']);
+   return;
+  }
+  assert.deepEqual(calls, natural ? ['extract', 'correct', 'calculate'] : ['extract', 'calculate']);
+  const title = path === 'work' ? 'I inferred' : 'You told me';
+  const list = budgetTree.root.findAllByType('ul').find(node => node.props['aria-label'] === title);
+  assert.ok(list);
+  assert.ok(list.findAllByType('li').some(node => node.findAllByType('span').some(span => span.props.children === 'Monthly surplus')));
+  const summary = budgetTree.root.findAll(n => typeof n.type === 'function' && n.type.name === 'Understood').at(-1);
+  const button = summary.findAllByType('button').find(node => node.findAllByType('span').some(span => span.props.children === 'Monthly surplus'));
+  assert.ok(button.findByType('strong').props.children.includes(String(Math.abs(expected))));
+ } finally {
+  if (budgetTree) await act(async () => budgetTree.unmount());
+  globalThis.fetch = oldFetch;
+  globalThis.localStorage = oldStorage;
+  console.error = oldError;
+ }
+}
+
+await surplusCase({ path: 'direct', answers: [[/usually have left/, '-$50']], expected: -50 });
+await surplusCase({ path: 'direct', natural: true, answers: [[/usually have left/, 'After rent and bills I have $325 left.']], expected: 325 });
+await surplusCase({ path: 'work', answers: [[/monthly take-home income/, '2500'], [/including existing recurring expenses/, '1800']], expected: 700 });
+await surplusCase({ path: 'work', facts: [budgetFact(income, 2500)], profile: { income: 3000, commitments: 1000, otherExpenses: 800 }, expected: 700 });
+await surplusCase({ path: 'work', skip: true });
+await surplusCase({ skip: true });
+console.log('PASS: monthly surplus clarification supports direct and natural-language answers, guided input, profile reuse, and skip.');

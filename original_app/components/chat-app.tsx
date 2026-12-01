@@ -6,13 +6,13 @@ import type { CalculationRequest, CalculationResponse, CalculationService } from
 import { parsePlainChat, type PlainChat } from '../lib/plain-chat';
 import { PresentationBoundary, PlainResult } from './presentation-boundary';
 import { displayFactors, extractionFactors, factorCategory } from '../lib/model-factors';
-import { validateExtraction, type ExtractionResponse, type ExtractionService } from '../lib/extraction';
+import { validateExtraction, type Assumption, type ExtractionResponse, type ExtractionService } from '../lib/extraction';
 import { liveCalculationService, liveExtractionService, recoverPlainChat } from '../lib/http-services';
 import { calculationService as mockCalculation, extractionService as mockExtraction } from '../lib/services';
 import { applyLocalAnswer, parseSimpleAnswer } from '../lib/local-answer';
 import { label, money } from '../lib/workspace-model';
 import { readRoute, type Route } from '../lib/reasoning';
-import { forResume, getChat, newChatId, saveChat, toRecord, unanswered, type ChatRecord, type Msg } from '../lib/history';
+import { forResume, getChat, newChatId, saveChat, toRecord, unanswered, type ChatRecord, type ChatState, type Msg } from '../lib/history';
 import { AnswerCard, AnswerSupporting, QuestionText, QuickReplies, Status, Typing, Understood, WorkingSheet, show } from './chat-parts';
 import { Coin } from './coin';
 import { ProfilePanel } from './profile-panel';
@@ -24,6 +24,14 @@ const extraction: ExtractionService = live ? liveExtractionService : mockExtract
 const calculator: CalculationService = live ? liveCalculationService : mockCalculation;
 
 const SKIP = 'Not sure, skip this';
+const SURPLUS = 'monthly_surplus';
+const KNOW_SURPLUS = 'I know my monthly surplus';
+const WORK_OUT_SURPLUS = 'Help me work it out';
+const SURPLUS_INPUTS = {
+  monthly_income: 'What is your monthly take-home income, after taxes and deductions?',
+  monthly_spending: 'What do you spend in total each month right now, including existing recurring expenses like rent, bills, and subscriptions?',
+};
+type SurplusPath = NonNullable<NonNullable<ChatState['current']>['surplusPath']>;
 const RETRY = 'Try again';
 const ESTIMATE = 'Use a rough estimate';
 const DONT_KNOW = /(don'?t know|dont know|not sure|no idea|idk|unsure|can'?t say)/i;
@@ -87,7 +95,7 @@ export default function ChatApp({ resumeId }: { resumeId?: string }) {
   const paramsRef = useRef<Record<string, string>>({});
   const asked = useRef<Record<string, number>>({});
   const skipped = useRef<Set<string>>(new Set());
-  const current = useRef<{ targets: string[]; question: string; required: boolean } | null>(null);
+  const current = useRef<ChatState['current']>(null);
   const pendingUnknowns = useRef<string[] | null>(null);   // required items still unknown
   const retry = useRef<(() => Promise<void>) | null>(null);
   const calcSeq = useRef(0);
@@ -218,10 +226,10 @@ export default function ChatApp({ resumeId }: { resumeId?: string }) {
   const nextQuestion = (value: ExtractionResponse) => {
     for (const q of value.clarification_questions) {
       if (q.required !== true) continue;
-      if (q.target_variable === value.target_variable) continue;
+      if (q.target_variable === value.target_variable && q.target_variable !== SURPLUS) continue;
       if (value.factors) {
         const factor = extractionFactors(value).find(f => f.variable === q.target_variable);
-        if (!factor || factor.relevant === false || factor.role !== 'missing' || q.target_variable === value.target_variable) continue;
+        if (!factor || factor.relevant === false || factor.role !== 'missing') continue;
       }
       const a = value.assumptions.find(x => x.variable === q.target_variable);
       if (skipped.current.has(q.target_variable) || a?.source === 'stated' || (asked.current[q.target_variable] ?? 0) >= 2) continue;
@@ -229,12 +237,61 @@ export default function ChatApp({ resumeId }: { resumeId?: string }) {
     }
     return null;
   };
-  const ask = (targets: string[], question: string, why?: string, required = false, verification?: CalculationResponse['verification']) => {
-    for (const t of targets) asked.current[t] = (asked.current[t] ?? 0) + 1;
-    current.current = { targets, question, required }; pendingUnknowns.current = null;
+  const ask = (targets: string[], question: string, why?: string, required = false, verification?: CalculationResponse['verification'], path?: SurplusPath) => {
+    const surplusPath = path ?? (required && targets[0] === SURPLUS ? 'choice' : undefined);
+    if (surplusPath !== 'choice') for (const t of targets) asked.current[t] = (asked.current[t] ?? 0) + 1;
+    current.current = { targets, question, required, surplusPath }; pendingUnknowns.current = null;
     setStage(1);
-    bot(question, { note: why, replies: [SKIP], verification });
+    bot(question, { note: why, replies: surplusPath === 'choice' ? [KNOW_SURPLUS, WORK_OUT_SURPLUS, SKIP] : [SKIP], verification });
   };
+
+  function surplusInputs(value: ExtractionResponse, path: SurplusPath): ExtractionResponse {
+    const assumptions = new Map(value.assumptions.map(a => [a.variable, a]));
+    const factors = new Map(extractionFactors(value).map(f => [f.variable, f]));
+    const profile = profileRef.current;
+    const saved = {
+      monthly_income: profile.income,
+      monthly_spending: profile.commitments != null && profile.otherExpenses != null ? monthlyExpenses(profile) : undefined,
+    };
+    const names = path === 'work' ? Object.keys(SURPLUS_INPUTS) : [SURPLUS];
+    for (const variable of names) {
+      if (assumptions.get(variable)?.value != null) continue;
+      const amount = variable === SURPLUS ? undefined : saved[variable as keyof typeof saved];
+      const input: Assumption = amount == null
+        ? { variable, unit: '$/month', value: null, source: 'missing', source_detail: 'Needed to determine monthly surplus.' }
+        : { variable, unit: '$/month', value: amount, source: 'stated', source_detail: 'From your saved profile', evidence: { source: 'profile' } };
+      assumptions.set(variable, input);
+      factors.set(variable, { ...input, role: amount == null ? 'missing' : 'known' });
+    }
+    const resolved = assumptions.get(SURPLUS)?.value != null ||
+      Object.keys(SURPLUS_INPUTS).every(name => assumptions.get(name)?.value != null);
+    return { ...value, assumptions: [...assumptions.values()],
+      ...(value.factors ? { factors: [...factors.values()] } : {}),
+      monthly_surplus_clarified: true,
+      clarification_questions: value.clarification_questions.filter(q => !resolved ||
+        (q.target_variable !== SURPLUS && !(q.target_variable in SURPLUS_INPUTS))),
+    };
+  }
+
+  async function continueSurplus(value: ExtractionResponse, path: SurplusPath) {
+    const next = surplusInputs(value, path);
+    setExtraction(next);
+    current.current = null;
+    const missing = (Object.keys(SURPLUS_INPUTS) as (keyof typeof SURPLUS_INPUTS)[])
+      .find(name => next.assumptions.find(a => a.variable === name)?.value == null);
+    if (!missing || next.assumptions.some(a => a.variable === SURPLUS && a.value != null)) {
+      await proceed(next); return;
+    }
+    const target = path === 'work' ? missing : SURPLUS;
+    if ((asked.current[target] ?? 0) < 2) {
+      const question = target === SURPLUS ? 'How much do you usually have left each month after your current expenses?' : SURPLUS_INPUTS[target];
+      ask([target], question, undefined, true, undefined, path);
+      return;
+    }
+    skipped.current.add(SURPLUS);
+    pendingUnknowns.current = [SURPLUS];
+    await proceed(next);
+  }
 
   async function calculate(value: ExtractionResponse) {
     setStage(2); typing();
@@ -244,6 +301,11 @@ export default function ChatApp({ resumeId }: { resumeId?: string }) {
       if (response.chat_fallback) { showPlain(response.chat_fallback, response.reasoning?.route); return; }
       if (response.status === 'ready' || response.status === 'conditional') {
         setReviewedMath({ snapshot: value, response });
+        const surplus = response.factors?.find(f => f.variable === SURPLUS && f.value !== null);
+        if (value.monthly_surplus_clarified === true && surplus) {
+          const factors = extractionFactors(value).filter(f => f.variable !== SURPLUS);
+          push({ role: 'bot', kind: 'understood', extraction: { ...value, factors: [...factors, surplus], assistant_message: 'Here’s what I used for your monthly surplus.' } });
+        }
         current.current = null; setStage(3); push({ role: 'bot', kind: 'answer', response });
         return;
       }
@@ -300,7 +362,7 @@ export default function ChatApp({ resumeId }: { resumeId?: string }) {
     if (message === RETRY && retry.current) { setBusy(true); typing(); try { await retry.current(); } finally { setBusy(false); } return; }
     setBusy(true); typing();
     try {
-      const before = exRef.current;
+      let before = exRef.current;
       const pending = pendingUnknowns.current ?? (current.current?.required ? current.current.targets : null);
       if (before && pending && message === ESTIMATE) {
         // A hypothetical balance must be chosen by the user, not guessed by
@@ -311,6 +373,7 @@ export default function ChatApp({ resumeId }: { resumeId?: string }) {
       }
       if (before && current.current?.required && (message === SKIP || isDontKnow(message))) {
         current.current.targets.forEach(t => skipped.current.add(t));
+        if (current.current.surplusPath) skipped.current.add(SURPLUS);
         current.current = null;
         bot('I’ll leave that unknown. I won’t estimate your finances or give a final answer without the required facts.');
         await proceed(before); return;
@@ -332,6 +395,14 @@ export default function ChatApp({ resumeId }: { resumeId?: string }) {
         await attempt(); return;
       }
       const q = current.current;
+      if (q?.surplusPath === 'choice') {
+        const choice = message.toLowerCase();
+        if (choice === KNOW_SURPLUS.toLowerCase() || choice === WORK_OUT_SURPLUS.toLowerCase()) {
+          await continueSurplus(before, choice === KNOW_SURPLUS.toLowerCase() ? 'direct' : 'work'); return;
+        }
+        before = surplusInputs(before, 'direct');
+      }
+      const previous = before;
       if (message === SKIP && q) {
         for (const t of q.targets) skipped.current.add(t);
         current.current = null;
@@ -339,29 +410,34 @@ export default function ChatApp({ resumeId }: { resumeId?: string }) {
       }
       const attempt = async () => {
         // A plain number answering a single question needs no model call.
-        const target = q && q.targets.length === 1 ? before.assumptions.find(a => a.variable === q.targets[0]) : undefined;
-        const local = target ? parseSimpleAnswer(message, target.unit) : null;
-        const next = target && local !== null ? applyLocalAnswer(before, target.variable, local, message)
-          : await extraction.correct({ ...context(), ...withProfile(), user_message: originalRef.current, previous_extraction: before, user_correction: q ? `Answering "${q.question}": ${message}` : plainQuestion.current ? `Answering "${plainQuestion.current}": ${message}` : message });
+        const target = q && q.targets.length === 1 ? previous.assumptions.find(a => a.variable === q.targets[0]) : undefined;
+        const negativeSurplus = target?.variable === SURPLUS && /^-\s*\$?\d/.test(message);
+        const parsed = target ? parseSimpleAnswer(negativeSurplus ? message.replace(/^-\s*/, '') : message, target.unit) : null;
+        const local = parsed === null ? null : negativeSurplus ? -parsed : parsed;
+        const next = target && local !== null ? applyLocalAnswer(previous, target.variable, local, message)
+          : await extraction.correct({ ...context(), ...withProfile(), user_message: originalRef.current, previous_extraction: previous, user_correction: q ? `Answering "${q.question}": ${message}` : plainQuestion.current ? `Answering "${plainQuestion.current}": ${message}` : message });
         if (consumePlainExtraction(next)) return;
         plainQuestion.current = null;
-        const diff = changes(before, next);
+        if ((q?.surplusPath || q?.targets.includes(SURPLUS)) && next.model === previous.model) {
+          await continueSurplus(next, q.surplusPath === 'work' ? 'work' : 'direct'); return;
+        }
+        const diff = changes(previous, next);
         setExtraction(next); current.current = null;
         // A new question that lands on a different model gets its own "matched model" summary.
-        const was = readRoute(before.route), now = readRoute(next.route);
+        const was = readRoute(previous.route), now = readRoute(next.route);
         if (now && was && now.model !== was.model) { push({ role: 'bot', kind: 'understood', extraction: next }); await proceed(next); return; }
         // A scoped approach has no registered extraction fields to diff, but
         // its conversation still contains meaningful corrections to calculate.
         // A follow-up can ask for a different result from the same numbers ("what's the most I could spend?"):
         // that still needs a new calculation even though no input changed.
-        const sameResult = next.target_variable === before.target_variable
-          && JSON.stringify(next.supporting_targets ?? []) === JSON.stringify(before.supporting_targets ?? []);
+        const sameResult = next.target_variable === previous.target_variable
+          && JSON.stringify(next.supporting_targets ?? []) === JSON.stringify(previous.supporting_targets ?? []);
         if (!diff.length && !q && next.model && sameResult) { bot('Thanks, I’ve noted that. Nothing I use in the numbers changed.'); return; }
         const inferred = (item: ExtractionResponse) => displayFactors(extractionFactors(item), item.target_variable)
           .filter(factor => factorCategory(factor) === 'inferred')
           .map(({ variable, value }) => [variable, value]);
         const acknowledgement = diff.length ? `Got it. ${diff.join(' · ')}` : 'Thanks, I’ve noted that.';
-        if (JSON.stringify(inferred(before)) !== JSON.stringify(inferred(next))) {
+        if (JSON.stringify(inferred(previous)) !== JSON.stringify(inferred(next))) {
           push({ role: 'bot', kind: 'understood', extraction: { ...next, assistant_message: acknowledgement } });
         } else {
           bot(acknowledgement);

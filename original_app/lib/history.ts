@@ -13,7 +13,7 @@ export type Msg =
 
 // Where the conversation stood, so a reopened chat carries on from the same place.
 export interface ChatState {
-  current: { targets: string[]; question: string; required: boolean } | null; // the question being waited on
+  current: { targets: string[]; question: string; required: boolean; surplusPath?: 'choice' | 'direct' | 'work' } | null; // the question being waited on
   plainQuestion: string | null;          // a free-thinking follow-up question being waited on
   pendingUnknowns: string[] | null;      // required facts still unknown
   params: Record<string, string>;        // what-if values the user changed on the answer

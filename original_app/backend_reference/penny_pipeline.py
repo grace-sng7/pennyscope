@@ -350,7 +350,7 @@ def _clean(model, raw_facts, profile=None):
                     value = str(value).strip().lower() if name in ('split_method', 'recurring_cost_frequency', 'deposit_frequency') else str(value)
             else:
                 value = _number(value)
-                if name not in ('spending_change', 'income_change') and value < 0:
+                if name not in ('spending_change', 'income_change', 'monthly_surplus') and value < 0:
                     continue
         except (ValueError, ArithmeticError, TypeError):
             continue
@@ -405,7 +405,7 @@ def missing_inputs(model, target, facts, supporting=()):
     targets = [target, *supporting]
     if model == 'budget_cash_flow':
         if 'monthly_surplus' in targets and not _has(facts, 'monthly_surplus'):
-            want(('monthly_income', 'monthly_spending'))
+            want(('monthly_surplus',), ('monthly_income', 'monthly_spending'))
         if {'projected_surplus', 'affordability_status'} & set(targets):
             want(('recurring_cost',), ('spending_change',), ('income_change',))
             want(('monthly_surplus',), ('monthly_income', 'monthly_spending'))

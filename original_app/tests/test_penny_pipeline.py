@@ -140,12 +140,12 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(self.result(calc, 'projected_surplus'), 100)
         self.assertEqual(self.result(calc, 'affordability_status'), 'Yes')
 
-    def test_B4_partial_expense_asks_total(self):
+    def test_B4_partial_expense_does_not_count_as_total_spending(self):
         llm = FakeLLM('budget_cash_flow', dict(target='monthly_surplus', facts=[
             fact('monthly_income', 2000), fact('expense_items', [{'name': 'car insurance', 'amount': 150, 'frequency': 'monthly'}])]))
         ex, calc = self.run_case('I take home $2,000 a month. My car insurance is $150 a month...', llm)
         self.assertIsNone(calc)
-        self.assertEqual([c['target_variable'] for c in ex['clarification_questions']], ['monthly_spending'])
+        self.assertEqual([c['target_variable'] for c in ex['clarification_questions']], ['monthly_surplus'])
 
     # ---- Savings
     def test_S1_required_monthly(self):
