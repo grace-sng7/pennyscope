@@ -144,10 +144,10 @@ const cleanNote = (note: string) => note.replace(/^(Inferred|From your message):
 
 // The model's working, in order: the model it picked, the inputs it used, then each formula with the numbers in.
 function ReasoningPanel({ r }: { r: Reasoning }) {
-  const [open, setOpen] = useState(true);
-  return <section className={s.reasoning} aria-label="How I worked it out">
+  const [open, setOpen] = useState(false);
+  return <section className={s.reasoning} aria-label="Check how I worked it out">
     <button type="button" className={s.reasoningToggle} aria-expanded={open} onClick={() => setOpen(v => !v)}>
-      <span>How I worked it out</span><span className={s.link}>{open ? 'Hide' : 'Show'}</span></button>
+      <span>Check how I worked it out</span><span className={s.link}>{open ? 'Hide' : 'Show'}</span></button>
     {open && <ol className={s.stages}>
       <li><h4 className={s.stageTitle}>Picked a model</h4>
         <p className={s.routeLine}><strong>{r.route.path === 'model' ? r.route.title : 'Free thinking'}</strong>{r.route.reason && <> · {r.route.reason}</>}</p></li>

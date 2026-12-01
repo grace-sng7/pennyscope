@@ -36,7 +36,33 @@ try{
  assert.equal(tree.root.findAll(n=>typeof n.type==='function'&&n.type.name==='AnswerCard').length,1);
  assert.equal(tree.root.findAll(n=>n.props?.['data-verification-warning']).length,0);
  assert.equal(tree.root.findAllByType('table').length,0);
+
 }finally{
  globalThis.fetch=originalFetch;console.error=originalError;if(tree)await act(async()=>tree.unmount());
 }
 console.log('PASS: recorded real Bedrock extraction/calculation survives the actual ChatApp, adapter, worksheet, funding/budget/timeline/narrative; no missing facts, follow-up, inverse calculation, or warning.');
+
+const { AnswerSupporting } = load(path.resolve('components/chat-parts.tsx'));
+let panel;
+try {
+ console.error = () => {};
+ await act(async () => {
+  panel = renderer.create(React.createElement(AnswerSupporting, { response: {
+   status: 'ready', reasoning: { route: { path: 'model', title: 'Savings' }, assumptions: [], steps: [], notes: [] },
+  } }));
+ });
+ const reasoning = panel.root.findByProps({ 'aria-label': 'Check how I worked it out' });
+ const toggle = reasoning.findByType('button');
+ assert.equal(toggle.props['aria-expanded'], false);
+ assert.equal(reasoning.findAllByType('ol').length, 0);
+ await act(async () => toggle.props.onClick());
+ assert.equal(toggle.props['aria-expanded'], true);
+ assert.ok(reasoning.findAllByType('ol').length > 0);
+ await act(async () => toggle.props.onClick());
+ assert.equal(toggle.props['aria-expanded'], false);
+
+} finally {
+ if (panel) await act(async () => panel.unmount());
+ console.error = originalError;
+}
+console.log('PASS: answer reasoning starts collapsed and toggles open and closed.');
