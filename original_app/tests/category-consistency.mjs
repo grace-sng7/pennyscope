@@ -36,3 +36,40 @@ for(const [label,cat] of Object.entries(chipCategory))assert.equal(sheetCategory
 assert.equal(chipCategory['Goal amount'],'stated');
 assert.equal(chipCategory['Monthly surplus'],'inferred');
 console.log('PASS: chips and working sheet use one category per value (role-based; user-supplied approximations are "You told me", derived values "I worked out", profile values apart).');
+
+const laptop = {
+ ...extraction,
+ target_variable: 'projected_savings',
+ clarification_questions: [{ target_variable: 'available_savings', required: true, question: 'How much have you set aside?' }],
+ factors: [
+  { variable: 'monthly_income', value: 2500, unit: '$/month', role: 'known', source: 'stated', source_detail: 'Supplied' },
+  { variable: 'monthly_spending', value: 1800, unit: '$/month', role: 'known', source: 'inferred', source_detail: 'Approximate amount supplied' },
+  { variable: 'months', value: 3, unit: 'months', role: 'known', source: 'stated', source_detail: 'Supplied' },
+  ...['available_savings', 'projected_savings'].map(variable => ({ variable, value: null, unit: '$', role: 'missing', source: 'missing', source_detail: 'Unknown' })),
+ ],
+};
+const renderLaptop = async (snapshot, math) => {
+ const previous = console.error;
+ console.error = () => {};
+ try {
+  await act(async () => tree.update(React.createElement('div', null,
+   React.createElement(Understood, { extraction: snapshot, onPick() {} }),
+   React.createElement(WorkingSheet, { extraction: snapshot, math }))));
+ } finally { console.error = previous; }
+};
+const placeholderMath = { status: 'conditional', factors: [
+ { variable: 'available_savings', value: 0, unit: '$', role: 'known', source: 'stated', source_detail: 'Placeholder' },
+], explanations: [{ label: 'Projected savings', text: '$0 + $700 × 3 = $2,100' }] };
+await renderLaptop(laptop, placeholderMath);
+const preview = tree.root.findAllByType('p').map(p => p.children.filter(child => typeof child === 'string').join('')).join(' ');
+assert.match(JSON.stringify(tree.toJSON()), /Projected new savings/);
+assert.match(preview, /I calculated that you have about \$700 left each month/);
+assert.match(preview, /about \$2,100 over/);
+assert.doesNotMatch(preview, /\$0/);
+const savingsRow = tree.root.findAllByType('li').find(li => li.find(node => node.props.className === 'sheetLabel').props.children === 'Available savings');
+assert.equal(savingsRow.props['data-source'], 'missing');
+assert.equal(savingsRow.find(node => node.props.className === 'sheetValue').props.children, 'Unknown');
+
+await renderLaptop({ ...laptop, clarification_questions: [] }, placeholderMath);
+assert.doesNotMatch(JSON.stringify(tree.toJSON()), /Projected new savings/);
+console.log('PASS: savings clarification shows calculated surplus and new savings while preserving unknown starting savings.');

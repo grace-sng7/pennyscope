@@ -31,10 +31,37 @@ export type Category = 'stated' | 'inferred' | 'missing' | 'profile';
 export const category = (f: ModelFactor): Category => fromProfile(f) ? 'profile' : ROLE_SOURCE[f.role] ?? f.source;
 const CATEGORY_TEXT: Record<Category, string> = { stated: 'you told me', inferred: 'I worked out', missing: 'still unknown', profile: 'from your profile' };
 
+function savingsPreview(extraction: ExtractionResponse, factors: ModelFactor[]) {
+  if (extraction.model !== 'savings_goal' || !['projected_savings', 'affordability_status'].includes(extraction.target_variable ?? '')) return null;
+  if (!extraction.clarification_questions.some(q => q.required && ['available_savings', 'current_savings'].includes(q.target_variable))) return null;
+
+  const value = (...names: string[]) => factors.find(f => names.includes(f.variable) && f.relevant !== false && typeof f.value === 'number')?.value;
+  const income = value('monthly_income');
+  const spending = value('monthly_spending', 'monthly_expenses');
+  const months = value('months', 'contribution_months', 'goal_deadline');
+  if (typeof income !== 'number' || typeof spending !== 'number' || typeof months !== 'number' ||
+      !Number.isInteger(months) || months <= 0 ||
+      value('monthly_contribution', 'monthly_savings', 'deposit_amount') != null ||
+      factors.some(f => f.variable === 'contribution_entries' && f.value != null)) return null;
+
+  const surplus = income - spending;
+  return { income, spending, months, surplus, projected: Math.max(0, surplus) * months };
+}
+
+function surplusFactor(preview: NonNullable<ReturnType<typeof savingsPreview>>): ModelFactor {
+  return {
+    variable: 'monthly_surplus', value: preview.surplus, unit: '$/month', role: 'derived', source: 'inferred',
+    source_detail: `Monthly income (${money(preview.income)}) minus monthly spending (${money(preview.spending)})`,
+  };
+}
+
 // Read-only summary of what the model understood. Clicking a chip pre-fills the composer, so
 // corrections happen in conversation rather than in form fields.
 export function Understood({ extraction, onPick }: { extraction: ExtractionResponse; onPick: (text: string) => void }) {
-  const base = factorGroups(extractionFactors(extraction).filter(a => a.variable !== 'goal_description' && (extraction.factors || !(a.variable === 'monthly_surplus' && a.source === 'missing'))), extraction.target_variable);
+  const factors = extractionFactors(extraction);
+  const preview = savingsPreview(extraction, factors);
+  const visible = preview ? [...factors.filter(f => f.variable !== 'monthly_surplus'), surplusFactor(preview)] : factors;
+  const base = factorGroups(visible.filter(a => a.variable !== 'goal_description' && (extraction.factors || !(a.variable === 'monthly_surplus' && a.source === 'missing'))), extraction.target_variable);
   // Values the backend took from the saved profile get their own group, right after what the user said.
   const groups = base.flatMap(g => {
     const mine = g.factors.filter(f => !fromProfile(f)), saved = g.factors.filter(fromProfile);
@@ -42,10 +69,11 @@ export function Understood({ extraction, onPick }: { extraction: ExtractionRespo
   });
   return <div>
     <p className={s.bubbleText}>{typeof extraction.assistant_message === 'string' && extraction.assistant_message.trim() ? extraction.assistant_message : extraction.goal_summary || 'Here is what I understood.'}</p>
+    {preview && <p className={s.bubbleText}>I calculated that you have about {money(Math.abs(preview.surplus))} {preview.surplus < 0 ? 'more in spending than income' : 'left'} each month ({money(preview.income)} − {money(preview.spending)}). If your income and spending stay about the same, you could set aside about {money(preview.projected)} over {preview.months} {preview.months === 1 ? 'month' : 'months'}.</p>}
     {groups.map(g => <div key={g.key} className={s.chipGroup}>
       <span className={s.chipCaption} data-source={g.source}>{g.title}</span>
       <div className={s.chips}>{g.factors.map(a => <button key={a.variable} type="button" className={`${s.chip} ${s[g.source === 'profile' ? 'fromProfile' : g.source]}`} title={`${a.source}: ${a.source_detail}`}
-        onClick={() => onPick(`Actually, ${factLabel(a.variable).toLowerCase()} is `)}>
+        onClick={() => onPick(preview && a.variable === 'monthly_surplus' ? 'I can actually set aside ' : `Actually, ${factLabel(a.variable).toLowerCase()} is `)}>
         <span>{factLabel(a.variable)}</span>{a.role !== 'missing' && <strong>{factText(a.value, a.unit, a.variable)}</strong>}</button>)}</div>
     </div>)}
     <p className={s.hint}>Tap anything to correct it, or just tell me in your own words.</p>
@@ -128,14 +156,27 @@ function MathPanel({ response }: { response: CalculationResponse }) {
 export function WorkingSheet({ extraction, math, profileSummary, onProfile, intro = false }: { extraction: ExtractionResponse | null; math: CalculationResponse | null; profileSummary?: string; onProfile?: () => void; intro?: boolean }) {
   const factors = new Map(extraction ? extractionFactors(extraction).map(f => [f.variable, f]) : []);
   for (const factor of math?.factors ?? []) factors.set(factor.variable, factor);
+  const preview = extraction && savingsPreview(extraction, extractionFactors(extraction));
+  if (extraction && preview) {
+    const surplus = surplusFactor(preview);
+    factors.set(surplus.variable, surplus);
+    for (const q of extraction.clarification_questions) {
+      if (!q.required || !['available_savings', 'current_savings'].includes(q.target_variable)) continue;
+      factors.set(q.target_variable, { variable: q.target_variable, value: null, unit: '$', role: 'missing', source: 'missing', source_detail: q.question });
+    }
+  }
   return <aside className={s.sheet} aria-label="Working sheet">
     <h2>Working sheet</h2>
     {!extraction ? intro && <SheetIntro profileSummary={profileSummary} onProfile={onProfile} /> : <ul>
       {displayFactors([...factors.values()], math?.target_variable ?? extraction.target_variable).map(a => <li key={a.variable} data-source={category(a)} title={`${CATEGORY_TEXT[category(a)]}: ${a.source_detail}`}>
         <span className={`${s.dot} ${s[category(a) === 'profile' ? 'fromProfile' : category(a)]}`} aria-label={CATEGORY_TEXT[category(a)]} /><span className={s.sheetLabel}>{factLabel(a.variable)}</span><strong className={s.sheetValue}>{factText(a.value, a.unit, a.variable)}</strong></li>)}</ul>}
     {extraction && <p className={s.legend}><span className={`${s.dot} ${s.stated}`} /> stated <span className={`${s.dot} ${s.fromProfile}`} /> profile <span className={`${s.dot} ${s.inferred}`} /> inferred <span className={`${s.dot} ${s.missing}`} /> missing</p>}
-    {math && (math.status === 'ready' || math.status === 'conditional') && (math.reasoning?.steps.length
-      ? <><h2>The math</h2>{math.reasoning.steps.map((st, i) => <p key={i} className={s.sheetMath}><strong>{i + 1}. {st.label}</strong><br />{st.work ? `${st.work} ${/[≥<>]/.test(st.work) ? '→' : '='} ${st.result}` : st.result}</p>)}</>
+    {preview && <><h2>The math</h2>
+      <p className={s.sheetMath}><strong>1. Monthly surplus</strong><br />{money(preview.income)} − {money(preview.spending)} = {money(preview.surplus)}/mo</p>
+      <p className={s.sheetMath}><strong>2. Projected new savings</strong><br />{money(Math.max(0, preview.surplus))} × {preview.months} = {money(preview.projected)}</p>
+    </>}
+    {!preview && math && (math.status === 'ready' || math.status === 'conditional') && (math.reasoning?.steps.length
+      ? <><h2>The math</h2>{math.reasoning.steps.map((st, i) => <p key={i} className={s.sheetMath}><strong>{i + 1}. {st.label === 'Monthly contribution' && st.formula === 'Monthly income − Monthly spending' ? 'Monthly surplus' : st.label}</strong><br />{st.work ? `${st.work} ${/[≥<>]/.test(st.work) ? '→' : '='} ${st.result}` : st.result}</p>)}</>
       : math.explanations.length > 0 && <><h2>The math</h2>{math.explanations.map((e, i) => <p key={i} className={s.sheetMath}><strong>{e.label}</strong><br />{e.text}</p>)}</>)}
   </aside>;
 }
