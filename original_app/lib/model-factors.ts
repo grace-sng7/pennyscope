@@ -1,3 +1,4 @@
+import { fromProfile } from './profile';
 import type { AssumptionValue, ExtractionResponse, Source } from './extraction';
 
 export type FinancialModel = 'budget_cash_flow' | 'savings_goal' | 'bill_split' | 'bill_custom' | 'bill_settlement' | 'debt_repayment';
@@ -7,8 +8,22 @@ export interface ModelFactor {
   source: Source; source_detail: string; relevant?: boolean;
 }
 export interface ModelContext { model?: FinancialModel; target_variable?: string; factors?: ModelFactor[] }
-export const ROLE_TITLES: Record<FactorRole, string> = { known: 'You Told Me', derived: 'I Worked Out', missing: 'Still Unknown' };
+export const ROLE_TITLES: Record<FactorRole, string> = { known: 'You Told Me', derived: 'I inferred', missing: 'Still Unknown' };
 export const ROLE_SOURCE: Record<FactorRole, Source> = { known: 'stated', derived: 'inferred', missing: 'missing' };
+export type Category = Source | 'profile';
+export const CATEGORY_TITLES: Record<Category, string> = {
+  stated: 'You told me', profile: 'From your profile', inferred: ROLE_TITLES.derived, missing: 'Still unknown',
+};
+export const factorCategory = (factor: ModelFactor): Category =>
+  factor.role === 'missing' ? 'missing' : fromProfile(factor) ? 'profile' : ROLE_SOURCE[factor.role];
+
+export function categorizedFactors(factors: ModelFactor[], target?: string) {
+  return (['stated', 'profile', 'inferred', 'missing'] as const).map(source => ({
+    source, title: CATEGORY_TITLES[source],
+    factors: displayFactors(factors, target).filter(factor => factorCategory(factor) === source),
+  })).filter(group => group.factors.length);
+}
+
 const MODELS = ['budget_cash_flow', 'savings_goal', 'bill_split', 'bill_custom', 'bill_settlement', 'debt_repayment'];
 
 // Optional metadata extends old responses; never infer roles from a variable's name.

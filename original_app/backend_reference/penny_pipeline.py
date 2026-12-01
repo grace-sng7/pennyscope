@@ -113,7 +113,10 @@ MODELS = {
 TARGET_UNITS = {'monthly_surplus': M, 'projected_surplus': M, 'affordability_status': TEXT, 'projected_savings': D,
                 'required_monthly_savings': M, 'months_to_goal': MONTHS, 'shortfall': D, 'amounts_owed': TEXT,
                 'settlements': TEXT, 'estimated_payoff_months': MONTHS, 'required_monthly_payment': M,
-                'monthly_interest': D, 'total_interest': D, 'total_repayment': D, 'spending_change': M}
+                'monthly_interest': D, 'total_interest': D, 'total_repayment': D, 'spending_change': M, 'net_spending_change': M, 'new_monthly_cost': M,
+                'monthly_interest_rate': PCT, 'net_balances': D,
+                'number_of_people': None, 'total_weight': None, 'projected_new_savings': D, 'remaining_goal_amount': D,
+                'pretax_shares': D}
 
 # What each result means, so the LLM can tell whether a question is one of these calculations.
 TARGET_HELP = {
@@ -187,10 +190,12 @@ Rules:
 - Pick target = the single result the user asks for; supporting_targets = any other listed targets they ALSO ask for.
 - Only include inputs the user gave or that follow directly from their words. Never guess personal finances.
   Unknown inputs are simply left out.
-- how="stated" for a value said outright, "inferred" for one that follows from context (say why in note).
+- how="stated" for a value said outright (including rough amounts), "inferred" for one that follows from context (say why in note).
+- If an input comes directly from financial_profile, use how="profile". Prefer values from the conversation.
+  Do not treat a general savings balance from the profile as money available for a specific goal.
 - Money is a plain number (no $). Percent as a number (12% -> 12). Lists/objects as JSON values.
 - Latest corrections override earlier facts. Answers to a question fill the input that question asked for.
-Return JSON only: {{"target": "...", "supporting_targets": [], "facts": [{{"variable": "...", "value": ..., "how": "stated"|"inferred", "note": "short quote or reason"}}], "summary": "one sentence restating the goal"}}'''
+Return JSON only: {{"target": "...", "supporting_targets": [], "facts": [{{"variable": "...", "value": ..., "how": "stated"|"inferred"|"profile", "note": "short quote or reason"}}], "summary": "one sentence restating the goal"}}'''
 
 FOLLOWUP_PROMPT = '''You route a follow-up message in a Penny Scope chat. The four calculators:
 {models}
@@ -284,7 +289,7 @@ def _extract_raw(model, question, *, reference_date, correction=None, previous=N
         'target': {'type': 'string', 'enum': spec['targets']},
         'supporting_targets': {'type': 'array', 'items': {'type': 'string'}},
         'facts': {'type': 'array', 'items': {'type': 'object', 'properties': {
-            'variable': {'type': 'string'}, 'value': {}, 'how': {'type': 'string', 'enum': ['stated', 'inferred']},
+            'variable': {'type': 'string'}, 'value': {}, 'how': {'type': 'string', 'enum': ['stated', 'inferred', 'profile']},
             'note': {'type': 'string'}}, 'required': ['variable', 'value', 'how']}},
         'summary': {'type': 'string'}}, 'required': ['target', 'facts']}
     payload = {'question': question, 'reference_date': reference_date}
@@ -326,7 +331,7 @@ def _number(value):
     return int(n) if n == n.to_integral_value() else float(n)
 
 
-def _clean(model, raw_facts):
+def _clean(model, raw_facts, profile=None):
     """Keep only this model's inputs, with the expected value types."""
     spec = MODELS[model]['inputs']
     facts = {}
@@ -348,6 +353,13 @@ def _clean(model, raw_facts):
                 if name not in ('spending_change', 'income_change') and value < 0:
                     continue
         except (ValueError, ArithmeticError, TypeError):
+            continue
+        if item.get('how') == 'profile':
+            profile_key = 'monthly_expenses' if name == 'monthly_spending' else name
+            if name == 'available_savings' or not profile or profile.get(profile_key) != value:
+                continue
+            facts[name] = dict(variable=name, value=value, unit=unit, source='stated',
+                               source_detail='From your saved profile', evidence={'source': 'profile'})
             continue
         source = 'inferred' if item.get('how') == 'inferred' else 'stated'
         note = (item.get('note') or '').strip()
@@ -443,10 +455,13 @@ def _extraction_response(model, target, supporting, facts, question, summary, hi
     assumptions = list(facts.values()) + [
         dict(variable=n, value=None, unit=spec['inputs'][n][0], source='missing', source_detail='Still needed for this calculation.')
         for n in missing]
-    factors = [dict(**{k: f[k] for k in ('variable', 'value', 'unit', 'source', 'source_detail')},
-                    role='missing' if f['value'] is None else 'known', relevant=True) for f in assumptions]
-    factors.append(dict(variable=target, value=None, unit=TARGET_UNITS.get(target), role='missing', source='missing',
-                        source_detail='The result you asked for.', relevant=True))
+    results, intermediates = {}, {}
+    if not missing:
+        try:
+            results = run_formulas(model, target, facts, supporting, intermediates=intermediates)
+        except (ValueError, TypeError, KeyError, ArithmeticError):
+            pass  # The calculator still handles errors when the user continues.
+    factors = formula_factors(model, target, supporting, assumptions, facts, results, intermediates)
     return dict(
         assumptions=assumptions,
         clarification_questions=[dict(target_variable=n, question=QUESTIONS.get(n, f'What is your {n.replace("_", " ")}?'),
@@ -473,13 +488,13 @@ def extract(question, reference_date, *, profile=None):
     if model == 'none':
         return _free_response(question, {}, history=history, matched=matched)
     raw = _extract_raw(model, question, reference_date=reference_date, profile=profile)
-    return _from_raw(model, raw, {}, question, history, matched)
+    return _from_raw(model, raw, {}, question, history, matched, profile=profile)
 
 
-def _from_raw(model, raw, previous, question, history, matched=None):
+def _from_raw(model, raw, previous, question, history, matched=None, *, profile=None):
     target = raw.get('target') if raw.get('target') in MODELS[model]['targets'] else MODELS[model]['targets'][0]
     supporting = [t for t in raw.get('supporting_targets') or [] if t in MODELS[model]['targets'] and t != target]
-    facts = {**previous, **_clean(model, raw.get('facts'))}
+    facts = {**previous, **_clean(model, raw.get('facts'), profile)}
     return _extraction_response(model, target, supporting, facts, question, raw.get('summary'), history, matched)
 
 
@@ -520,7 +535,7 @@ def correct(question, reference_date, previous_extraction, correction, *, profil
         model, question = matched['model'], correction
         keep = {k: v for k, v in previous.items() if k in MODELS[model]['inputs']}
         raw = _extract_raw(model, question, reference_date=reference_date, previous=keep or None, profile=profile)
-        return _from_raw(model, raw, keep, question, history, matched)
+        return _from_raw(model, raw, keep, question, history, matched, profile=profile)
     target = previous_extraction.get('target_variable')
     supporting = previous_extraction.get('supporting_targets') or []
     last = _last_result(active, target, supporting, previous)
@@ -531,11 +546,11 @@ def correct(question, reference_date, previous_extraction, correction, *, profil
         question = correction
         keep = {k: v for k, v in previous.items() if k in PERSONAL and k in MODELS[model]['inputs']}
         raw = _extract_raw(model, question, reference_date=reference_date, previous=keep or None, profile=profile)
-        return _from_raw(model, raw, keep, question, history, route_info(model, reason))
+        return _from_raw(model, raw, keep, question, history, route_info(model, reason), profile=profile)
     matched = previous_extraction.get('route') or route_info(active)
     previous = {k: v for k, v in previous.items() if k in MODELS[active]['inputs']}
     raw = _extract_raw(active, question, reference_date=reference_date, correction=correction, previous=previous, profile=profile)
-    return _from_raw(active, raw, previous, question, history, matched)
+    return _from_raw(active, raw, previous, question, history, matched, profile=profile)
 
 
 # --------------------------------------------------------------- formulas
@@ -551,20 +566,29 @@ def _months_int(v):
     return int(n)
 
 
-def run_formulas(model, target, facts, supporting=()):
+def _budget_surplus(facts):
+    if _has(facts, 'monthly_income', 'monthly_spending'):
+        return ft.D(ft.calculate_cash_flow(monthly_income=_value(facts, 'monthly_income'),
+                                           monthly_spending=_value(facts, 'monthly_spending'))['monthly_surplus'])
+    return ft.D(_value(facts, 'monthly_surplus'))
+
+
+def _recurring_costs(facts):
+    return (ft.monthly(_value(facts, 'recurring_cost'), _value(facts, 'recurring_cost_frequency', 'monthly')),
+            ft.monthly(_value(facts, 'replaced_recurring_cost', 0)))
+
+
+def run_formulas(model, target, facts, supporting=(), *, intermediates=None):
     """Apply the selected model's spreadsheet formulas. Returns {result_name: value}."""
     g = lambda n, d=None: _value(facts, n, d)
     if model == 'budget_cash_flow':
-        if g('monthly_income') is not None and g('monthly_spending') is not None:
-            surplus = ft.D(ft.calculate_cash_flow(monthly_income=g('monthly_income'), monthly_spending=g('monthly_spending'))['monthly_surplus'])
-        else:
-            surplus = ft.D(g('monthly_surplus'))
+        surplus = _budget_surplus(facts)
         results = {'monthly_surplus': surplus}
         if target != 'monthly_surplus' or set(supporting) & {'projected_surplus', 'affordability_status'}:
             change = ft.D(g('spending_change', 0))
             if g('recurring_cost') is not None:
-                new = ft.monthly(g('recurring_cost'), g('recurring_cost_frequency', 'monthly'))
-                change += new - ft.monthly(g('replaced_recurring_cost', 0))
+                new, old = _recurring_costs(facts)
+                change += new - old
                 results['spending_change'] = change
             projected = surplus + ft.D(g('income_change', 0)) - change
             results.update(projected_surplus=projected, affordability_status='Yes' if projected >= 0 else 'No')
@@ -607,7 +631,8 @@ def run_formulas(model, target, facts, supporting=()):
             r = ft.split_bill('equal', people, total=g('total_bill'))
         elif method == 'itemized':
             items = [dict(amount=i['amount'], shared_by=[str(p) for p in i['shared_by']]) for i in _decoded(g('items'))]
-            r = ft.split_bill('itemized', people, items=items, tax=g('tax_amount', 0), tip=g('tip_amount', 0))
+            r = ft.split_bill('itemized', people, items=items, tax=g('tax_amount', 0), tip=g('tip_amount', 0),
+                              intermediates=intermediates)
         else:
             r = ft.split_custom(g('total_bill'), _decoded(g('split_weights')))
         owed = r['amounts_owed']
@@ -697,7 +722,7 @@ def worked_steps(model, target, facts, results, supporting=()):
             change = ft.D(g('spending_change', 0))
             if g('recurring_cost') is not None:
                 freq = g('recurring_cost_frequency', 'monthly')
-                new, old = ft.monthly(g('recurring_cost'), freq), ft.monthly(g('replaced_recurring_cost', 0))
+                new, old = _recurring_costs(facts)
                 if freq != 'monthly':
                     steps.append(_step('New cost per month', f'{str(freq).capitalize()} cost converted to a monthly amount',
                                        f'{_m(g("recurring_cost"))} {freq}', f'{_m(new)}/mo'))
@@ -925,7 +950,7 @@ def build_visuals(model, target, facts, results):
 
 def reasoning_assumptions(facts):
     return [dict(variable=f['variable'], value=f['value'], unit=f.get('unit'),
-                 how='profile' if 'profile' in str(f.get('source_detail', '')).lower() else f['source'],
+                 how='profile' if (f.get('evidence') or {}).get('source') == 'profile' else f['source'],
                  note=f.get('source_detail') or '') for f in facts.values()]
 
 
@@ -935,6 +960,76 @@ def _plain(value):
     if isinstance(value, (dict, list)):
         return json.dumps(value)
     return value
+
+
+def formula_intermediates(model, target, supporting, facts):
+    """Expose formula operands that can be computed without completing the answer."""
+    g = lambda name: _value(facts, name)
+    targets = {target, *supporting}
+    if model == 'budget_cash_flow':
+        values = {}
+        if _has(facts, 'monthly_income', 'monthly_spending'):
+            values['monthly_surplus'] = _budget_surplus(facts)
+        if targets & {'projected_surplus', 'affordability_status'} and g('recurring_cost') is not None:
+            frequency = g('recurring_cost_frequency') or 'monthly'
+            new, old = _recurring_costs(facts)
+            if frequency != 'monthly':
+                values['new_monthly_cost'] = new
+            change_key = 'net_spending_change' if g('spending_change') is not None else 'spending_change'
+            values[change_key] = new - old + ft.D(g('spending_change') or 0)
+        return values
+    if model == 'savings_goal':
+        values = {}
+        deposits = _has(facts, 'deposit_amount', 'deposit_count')
+        months = g('months')
+        uses_monthly = 'months_to_goal' in targets or (months != 0 and (
+            'affordability_status' in targets or ('projected_savings' in targets and not deposits)))
+        contribution = g('monthly_contribution')
+        if uses_monthly and contribution is None and _has(facts, 'monthly_income', 'monthly_spending'):
+            contribution = ft.D(g('monthly_income')) - ft.D(g('monthly_spending'))
+            values['monthly_surplus'] = contribution
+        if 'projected_savings' in targets and deposits:
+            values['projected_new_savings'] = ft.D(g('deposit_amount')) * _months_int(g('deposit_count'))
+        elif targets & {'projected_savings', 'affordability_status'} and months and contribution is not None:
+            values['projected_new_savings'] = ft.D(contribution) * _months_int(months)
+        if targets & {'required_monthly_savings', 'months_to_goal'} and _has(facts, 'goal_amount', 'available_savings'):
+            values['remaining_goal_amount'] = max(0, ft.D(g('goal_amount')) - ft.D(g('available_savings')))
+        return values
+    if model == 'bill_split':
+        if g('split_method') == 'equal' and (people := _people(facts)) and isinstance(_decoded(g('participants')), list):
+            return {'number_of_people': len(people)}
+        if g('split_method') == 'weighted' and (weights := _decoded(g('split_weights'))):
+            return {'total_weight': float(sum(ft.D(weight) for weight in weights.values()))}
+    if model == 'debt_repayment' and g('apr') is not None:
+        return {'monthly_interest_rate': float(ft.D(g('apr')) / 12)}
+    return {}
+
+
+def formula_factors(model, target, supporting, assumptions, facts, results, calculated_intermediates):
+    factors = {}
+    for fact in assumptions:
+        name = fact['variable']
+        evidence = fact.get('evidence') or {}
+        role = ('missing' if fact['value'] is None else
+                'derived' if fact['source'] == 'inferred' and evidence.get('source') != 'profile' else 'known')
+        factors[name] = dict(variable=name, value=fact['value'], unit=fact.get('unit'), role=role,
+                             source=fact['source'], source_detail=fact.get('source_detail') or 'From your message',
+                             relevant=True)
+        if evidence:
+            factors[name]['evidence'] = evidence
+    try:
+        intermediates = formula_intermediates(model, target, supporting, facts)
+    except (ValueError, TypeError, KeyError, ArithmeticError, AttributeError):
+        intermediates = {}  # An invalid input is handled by the calculator.
+    for name, value in {**results, **intermediates, **calculated_intermediates}.items():
+        if value is None or (name in factors and factors[name]['value'] is not None):
+            continue
+        factors[name] = dict(variable=name, value=_plain(value), unit=D if name == 'amounts_owed' else TARGET_UNITS.get(name),
+                             role='derived', source='inferred', source_detail='Calculated from the formula inputs.',
+                             relevant=True)
+    factors.setdefault(target, dict(variable=target, value=None, unit=TARGET_UNITS.get(target), role='missing',
+                                    source='missing', source_detail='The result you asked for.', relevant=True))
+    return list(factors.values())
 
 
 def _facts_from_request(req):
@@ -967,17 +1062,12 @@ def calculate(req):
         return {'status': 'needs_input', 'message': QUESTIONS.get(missing[0], 'A few details are still needed.'),
                 'missing_inputs': [dict(variable=n, label=QUESTIONS.get(n), unit=spec['inputs'][n][0],
                                         input_type='number' if spec['inputs'][n][0] else 'text') for n in missing]}
+    intermediates = {}
     try:
-        results = run_formulas(model, target, facts, supporting)
+        results = run_formulas(model, target, facts, supporting, intermediates=intermediates)
     except (ValueError, TypeError, KeyError, ArithmeticError) as exc:
         return {'status': 'needs_input', 'message': f'I couldn’t run the {spec["title"]} formulas with these inputs ({exc}). Please check the numbers on the working sheet.'}
-    factors = [dict(variable=f['variable'], value=f['value'], unit=f.get('unit'), role='known', source=f['source'],
-                    source_detail=f.get('source_detail') or 'From your message', relevant=True) for f in facts.values()]
-    for name, value in results.items():
-        if name in facts or name == 'net_balances':
-            continue
-        factors.append(dict(variable=name, value=_plain(value), unit=TARGET_UNITS.get(name), role='derived', source='inferred',
-                            source_detail=f'Calculated with the {spec["title"]} formulas.', relevant=True))
+    factors = formula_factors(model, target, supporting, facts.values(), facts, results, intermediates)
     response = {'status': 'ready', 'model': model, 'target_variable': target, 'factors': factors,
                 'answer': {'headline': headline(model, target, facts, results, supporting)},
                 'explanations': [{'label': spec['title'] + ' formulas', 'text': ' '.join(spec['formulas'])}],

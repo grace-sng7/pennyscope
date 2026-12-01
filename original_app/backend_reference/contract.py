@@ -13,6 +13,7 @@ class ModelFactor(BaseModel):
     role: Literal['known', 'derived', 'missing']
     source: Literal['stated', 'inferred', 'missing']
     source_detail: str
+    evidence: Optional[dict[str, Any]] = None
     relevant: bool = True
 
     @model_validator(mode='after')
@@ -100,6 +101,7 @@ class WireAssumption(BaseModel):
     unit: Optional[str] = None
     source: Literal["stated", "inferred", "missing"]
     source_detail: str
+    evidence: Optional[dict[str, Any]] = None
     edited_by_user: bool = False
 
 

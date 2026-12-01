@@ -274,6 +274,8 @@ def split_bill(
     items: list[dict] | None = None,
     tax: Any = 0,
     tip: Any = 0,
+    *,
+    intermediates: dict | None = None,
 ) -> dict:
     """Optional deterministic arithmetic for LLM-defined splits.
 
@@ -312,11 +314,14 @@ def split_bill(
             shares = _allocate(_cents(item["amount"]), [1] * len(recipients))
             for p, cents in zip(recipients, shares):
                 subtotal[people.index(p)] += cents
-        bill = sum(subtotal) + _cents(tax) + _cents(tip)
+        extra_charges = _cents(tax) + _cents(tip)
+        bill = sum(subtotal) + extra_charges
         if total is not None and _cents(total) != bill:
             raise ValueError("Provided total differs from itemized subtotal + tax + tip")
-        charges = _allocate(_cents(tax) + _cents(tip), subtotal) if sum(subtotal) else _allocate(_cents(tax) + _cents(tip), [1]*len(people))
+        charges = _allocate(extra_charges, subtotal if sum(subtotal) else [1] * len(people))
         owed = [a+b for a,b in zip(subtotal, charges)]
+        if intermediates is not None and extra_charges:
+            intermediates['pretax_shares'] = {p: _from_cents(cents) for p, cents in zip(people, subtotal)}
     else:
         raise ValueError("method must be 'equal' or 'itemized'")
     return {"model": "bill_splitting", "method": method, "total": _from_cents(bill),

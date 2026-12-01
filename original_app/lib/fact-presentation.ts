@@ -1,5 +1,5 @@
 import { money, label } from './workspace-model';
-const labels: Record<string,string> = { contribution_entries:'Deposit schedule', income_entries:'Income', spending_entries:'Spending', expense_categories:'Expenses', shared_items:'Shared purchases', items:'Purchases', goal_deadline:'When you need it', contribution_months:'Saving period', available_savings:'Available savings' };
+const labels: Record<string,string> = { contribution_entries:'Deposit schedule', income_entries:'Income', spending_entries:'Spending', expense_categories:'Expenses', shared_items:'Shared purchases', items:'Purchases', goal_deadline:'When you need it', contribution_months:'Saving period', available_savings:'Available savings', net_balances:'Net balances', monthly_interest:'First month’s interest', total_weight:'Sum of weights' };
 export const factLabel=(name:string)=>labels[name]??label(name.replace(/_entries$/, ''));
 export function factText(value:unknown,unit?:string|null,variable=''):string {
  let data=value;
@@ -21,7 +21,11 @@ export function factText(value:unknown,unit?:string|null,variable=''):string {
   }
   return factText(item,unit);
  }).join('; ');
- if(typeof data==='object')return Object.entries(data as Record<string,unknown>).map(([k,v])=>`${label(k)}: ${factText(v,typeof v==='number'?'$':null)}`).join('; ');
+ if(typeof data==='object')return Object.entries(data as Record<string,unknown>).map(([k,v]) => {
+  const amount = unit === '$' && typeof v === 'string' && /^-?\d+(\.\d+)?$/.test(v) ? Number(v) : v;
+  return `${label(k)}: ${factText(amount, typeof amount==='number'?'$':null)}`;
+ }).join('; ');
+ if(typeof data==='number' && unit==='%')return `${data.toLocaleString('en-US', { maximumFractionDigits: 4 })}%`;
  if(typeof data==='number')return unit?.startsWith('$')?money(data)+(unit==='$/month'?' / month':''):String(data)+(unit&&unit!=='text'?` ${unit}`:'');
  return String(data);
 }

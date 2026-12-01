@@ -24,12 +24,12 @@ const context=(target,items,model='savings_goal')=>({model,target_variable:targe
 // The same factor changes roles, and all savings targets use the same renderer/model.
 for(const target of ['affordability_status','required_monthly_savings','projected_savings','months_to_goal']){
   const c=context(target,[f('current_savings',500),f(target,target==='affordability_status'?'Yes':250,'derived','text')]);
-  assert.doesNotMatch(render(c),/Solving for|I Worked Out/);
+  assert.doesNotMatch(render(c),/Solving for|I inferred/);
   assert.match(render(c),/Current savings/);assert.equal(c.model,'savings_goal');
 }
 const known=f('monthly_contribution',250), derived=f('monthly_contribution',250,'derived');
 assert.equal(factors.factorGroups([known])[0].title,'You Told Me');
-assert.equal(factors.factorGroups([derived])[0].title,'I Worked Out');
+assert.equal(factors.factorGroups([derived])[0].title,'I inferred');
 assert.equal(factors.factorGroups([f('apr',null,'missing','%')])[0].title,'Still Unknown');
 const estimate=f('monthly_contribution',250,'known','$/month',{source:'inferred'});
 assert.equal(factors.factorGroups([estimate])[0].title,'You Told Me');
@@ -54,7 +54,7 @@ const bills=context('amounts_owed',[f('participants',JSON.stringify(['A','B','C'
 const html=render(bills);assert.match(html,/Dinner/);assert.match(html,/30.00/);assert.match(html,/&lt;script&gt;/);assert.doesNotMatch(html,/<script>/);
 const budget=render(context('projected_surplus',[f('expense_categories',JSON.stringify([{name:'Rent',amount:1000},{name:'Dining',amount:500}]),'known','text'),f('expense_adjustments',JSON.stringify([{name:'Dining',proposed_reduction:100}]),'known','text'),f('projected_surplus',600,'derived','$/month')],'budget_cash_flow'));
 assert.match(budget,/Rent/);assert.match(budget,/Proposed reduction/);
-for(const target of ['estimated_payoff_months','required_monthly_payment'])assert.doesNotMatch(render(context(target,[f(target,10,'derived')],'debt_repayment')),/Solving for|I Worked Out/);
+for(const target of ['estimated_payoff_months','required_monthly_payment'])assert.doesNotMatch(render(context(target,[f(target,10,'derived')],'debt_repayment')),/Solving for|I inferred/);
 
 for(const bad of [context('x',[f('x',1),f('x',2)]),context('absent',[f('x',1)]),context('x',[f('x',null,'known')]),context('x',[f('x',1,'output')]),context('x',[f('x',1,'derived','$',{relevant:false})])])assert.throws(()=>factors.validateModelContext(bad));
 assert.throws(()=>wire.fromCalculateWire({status:'ready',answer:{headline:'bad'},...context('x',[f('x',null,'known')])},request));

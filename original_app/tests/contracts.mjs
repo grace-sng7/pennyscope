@@ -186,7 +186,7 @@ const c=load(require('node:path').resolve('lib/calculator.ts'));
  disclosed=model.workspaceReducer(disclosed,{type:'mode',mode:'guide'});
  assert.equal(model.guideSectionOpen(disclosed,result,3),true,'Disclosure preferences survive mode changes');
  const guideHtml=render(presentation.presentResponse(raw,result),collaborative);
- for(const label of ['You Told Me','I Worked Out','Questions for you','Explore the numbers'])assert.ok(guideHtml.includes(label));
+ for(const label of ['You Told Me','I inferred','Questions for you','Explore the numbers'])assert.ok(guideHtml.includes(label));
  assert.doesNotMatch(guideHtml,/Continue|step-navigation|Step 1 of/,'No mandatory wizard navigation');
  const manyControls={...result,parameters:['number','range','text','date','select'].map((type,index)=>({...field(`control-${index}`,type),value:type==='date'?'2027-02-01':type==='text'?'Choice':type==='select'?'5':5})),answer:{headline:'A supplied result'}};
  contract.validateCalculation(manyControls);

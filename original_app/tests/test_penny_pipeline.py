@@ -63,6 +63,56 @@ class Pipeline(unittest.TestCase):
         value = next(f['value'] for f in calc['factors'] if f['variable'] == name)
         return json.loads(value) if isinstance(value, str) and value[:1] in '[{' else value
 
+    def test_inferred_formula_factors_are_available_in_extraction_and_calculation(self):
+        cases = [
+            ('budget_cash_flow', 'projected_surplus',
+             [fact('monthly_income', 2500), fact('monthly_spending', 1800),
+              fact('recurring_cost', 30), fact('recurring_cost_frequency', 'weekly', 'inferred')],
+             {'monthly_surplus': 700, 'new_monthly_cost': 130, 'spending_change': 130}),
+            ('savings_goal', 'projected_savings',
+             [fact('monthly_income', 2500), fact('monthly_spending', 1800),
+              fact('months', 3), fact('available_savings', 0)],
+             {'monthly_surplus': 700}),
+            ('bill_split', 'amounts_owed',
+             [fact('total_bill', 75), fact('participants', ['Maya', 'me', 'Alex']), fact('split_method', 'equal', 'inferred')],
+             {'number_of_people': 3, 'split_method': 'equal'}),
+            ('debt_repayment', 'required_monthly_payment',
+             [fact('principal_balance', 1000), fact('apr', 12), fact('payoff_months', 12)],
+             {'monthly_interest_rate': 1, 'monthly_interest': 10}),
+        ]
+        for model, target, facts, expected in cases:
+            with self.subTest(model=model):
+                ex, calc = self.run_case('Calculate using these details.', FakeLLM(model, dict(target=target, facts=facts)))
+                for response in (ex, calc):
+                    factors = {f['variable']: f for f in response['factors']}
+                    self.assertEqual(len(factors), len(response['factors']))
+                    for name, value in expected.items():
+                        self.assertEqual(factors[name]['value'], value)
+                        self.assertEqual(factors[name]['role'], 'derived')
+
+    def test_partial_calculation_shows_inferred_values_without_filling_unknown_inputs(self):
+        llm = FakeLLM('debt_repayment', dict(target='required_monthly_payment', facts=[fact('apr', 12)]))
+        ex, calc = self.run_case('What monthly payment do I need at 12% APR?', llm)
+        self.assertIsNone(calc)
+        factors = {f['variable']: f for f in ex['factors']}
+        self.assertEqual(factors['monthly_interest_rate']['value'], 1)
+        self.assertEqual(factors['principal_balance']['role'], 'missing')
+        self.assertIsNone(factors['principal_balance']['value'])
+        self.assertNotIn('monthly_interest', factors)
+
+    def test_saved_profile_provenance_is_preserved(self):
+        llm = FakeLLM('budget_cash_flow', dict(target='monthly_surplus', facts=[
+            fact('monthly_income', 2500, 'profile'), fact('monthly_spending', 1800)]))
+        with TestClient(app) as client, patch.object(gemini_gateway, 'call_json', llm.call_json):
+            ex = client.post('/extract', json=dict(user_message='What is left each month?', **DATE,
+                                                   financial_profile={'monthly_income': 2500})).json()
+            calc = client.post('/calculate', json=dict(original_question='What is left each month?',
+                               assumptions=ex['assumptions'], extraction_meta=ex)).json()
+        for response in (ex, calc):
+            income = next(f for f in response['factors'] if f['variable'] == 'monthly_income')
+            self.assertEqual(income['evidence']['source'], 'profile')
+            self.assertEqual(income['role'], 'known')
+
     # ---- Budget & Cash Flow
     def test_B1_monthly_surplus(self):
         llm = FakeLLM('budget_cash_flow', dict(target='monthly_surplus', facts=[fact('monthly_income', 2400), fact('monthly_spending', 1850)]))

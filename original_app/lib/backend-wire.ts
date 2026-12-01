@@ -4,12 +4,13 @@ import { readReasoning } from './reasoning';
 // Wire format between this frontend and the Python backend (see BACKEND_CONTRACT.md).
 // The Python side only ever sees these simple shapes. All UI-specific structure
 // (bindings, controls, answer segments) is built HERE so backend authors never need it.
+import { fromProfile } from './profile';
 import type { AssumptionValue } from './extraction';
 import { emptyContent, validateCalculation, type AnswerContent, type AnswerSegment, type CalculationRequest, type CalculationResponse, type Control, type EditableField, type Question, type SystemAssumption } from './calculation-contract';
 import { money } from './workspace-model';
 
 // ---------- Request: frontend -> POST /calculate ----------
-export interface WireAssumption { variable: string; value: AssumptionValue; unit: string | null; source: 'stated' | 'inferred' | 'missing'; source_detail: string; edited_by_user: boolean }
+export interface WireAssumption { variable: string; value: AssumptionValue; unit: string | null; source: 'stated' | 'inferred' | 'missing'; source_detail: string; edited_by_user: boolean; evidence?: { source: 'profile' } }
 export interface CalculateWireRequest {
   original_question: string;
   assumptions: WireAssumption[];                 // effective values: the user's edits are already applied
@@ -25,7 +26,7 @@ export function toCalculateWire(request: CalculationRequest): CalculateWireReque
   const { extraction, edits, answers, parameters } = request;
   const assumptions: WireAssumption[] = extraction.assumptions.map((a, index) => Object.hasOwn(edits, index)
     ? { variable: a.variable, value: edits[index], unit: a.unit, source: blank(edits[index]) ? 'missing' : 'stated', source_detail: 'Edited by the user', edited_by_user: true }
-    : { variable: a.variable, value: a.value, unit: a.unit, source: a.source, source_detail: a.source_detail, edited_by_user: false });
+    : { variable: a.variable, value: a.value, unit: a.unit, source: a.source, source_detail: a.source_detail, edited_by_user: false, ...(fromProfile(a) ? { evidence: { source: 'profile' } } : {}) });
   const extra_inputs: Record<string, number | string> = {};
   const free: CalculateWireRequest['answers'] = [];
   for (const [key, value] of Object.entries(answers)) {

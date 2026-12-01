@@ -5,7 +5,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { CalculationRequest, CalculationResponse, CalculationService } from '../lib/calculation-contract';
 import { parsePlainChat, type PlainChat } from '../lib/plain-chat';
 import { PresentationBoundary, PlainResult } from './presentation-boundary';
-import { extractionFactors } from '../lib/model-factors';
+import { displayFactors, extractionFactors, factorCategory } from '../lib/model-factors';
 import { validateExtraction, type ExtractionResponse, type ExtractionService } from '../lib/extraction';
 import { liveCalculationService, liveExtractionService, recoverPlainChat } from '../lib/http-services';
 import { calculationService as mockCalculation, extractionService as mockExtraction } from '../lib/services';
@@ -357,7 +357,15 @@ export default function ChatApp({ resumeId }: { resumeId?: string }) {
         const sameResult = next.target_variable === before.target_variable
           && JSON.stringify(next.supporting_targets ?? []) === JSON.stringify(before.supporting_targets ?? []);
         if (!diff.length && !q && next.model && sameResult) { bot('Thanks, I’ve noted that. Nothing I use in the numbers changed.'); return; }
-        bot(diff.length ? `Got it. ${diff.join(' · ')}` : 'Thanks, I’ve noted that.');
+        const inferred = (item: ExtractionResponse) => displayFactors(extractionFactors(item), item.target_variable)
+          .filter(factor => factorCategory(factor) === 'inferred')
+          .map(({ variable, value }) => [variable, value]);
+        const acknowledgement = diff.length ? `Got it. ${diff.join(' · ')}` : 'Thanks, I’ve noted that.';
+        if (JSON.stringify(inferred(before)) !== JSON.stringify(inferred(next))) {
+          push({ role: 'bot', kind: 'understood', extraction: { ...next, assistant_message: acknowledgement } });
+        } else {
+          bot(acknowledgement);
+        }
         await proceed(next);
       };
       retry.current = async () => { setBusy(true); typing(); try { await attempt(); } catch { await failed(); } finally { setBusy(false); } };
@@ -428,7 +436,7 @@ export default function ChatApp({ resumeId }: { resumeId?: string }) {
             {m.kind === 'typing' && <Typing />}
             {m.kind === 'text' && <><QuestionText text={m.text} verification={m.verification} />{m.note && <p className={s.note}>{m.note}</p>}
               {m.replies && m.id === lastId && <QuickReplies replies={m.replies} disabled={busy} onPick={send} />}</>}
-            {m.kind === 'understood' && <PresentationBoundary resetKey={m.extraction} fallback={<p className={s.bubbleText}>{restored ? 'Part of this saved chat can’t be shown in this version of Pennyscope. Tell me anything you want to change, or start a new chat.' : 'I couldn’t show this summary. Your details are kept; tell me anything you want to change.'}</p>}><Understood extraction={m.extraction} onPick={pick} /></PresentationBoundary>}
+            {m.kind === 'understood' && <PresentationBoundary resetKey={m.extraction} fallback={<p className={s.bubbleText}>{restored ? 'Part of this saved chat can’t be shown in this version of Pennyscope. Tell me anything you want to change, or start a new chat.' : 'I couldn’t show this summary. Your details are kept; tell me anything you want to change.'}</p>}><Understood extraction={m.extraction} math={reviewedMath?.snapshot === m.extraction ? reviewedMath.response : null} onPick={pick} /></PresentationBoundary>}
             {m.kind === 'answer' && <><PresentationBoundary resetKey={m.response} fallback={<PlainResult response={m.response} />}><AnswerCard response={m.response} interactive={m === lastAnswer} params={params} onParam={onParam} /></PresentationBoundary>
               <PresentationBoundary resetKey={m.response} fallback={null}><AnswerSupporting response={m.response} interactive={m === lastAnswer} disabled={busy} onAsk={send} /></PresentationBoundary></>}
           </div></div>)}

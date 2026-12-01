@@ -12,7 +12,7 @@ const {act}=renderer;
 const {Understood,WorkingSheet,category}=load(path.resolve('components/chat-parts.tsx'));
 
 // One category rule everywhere: role decides, not source. An approximate amount the user supplied
-// (role=known, source=inferred) is "You told me"; only derived values are "I worked out".
+// (role=known, source=inferred) is "You told me"; only derived values are "I inferred".
 const factors=[
  {variable:'goal_amount',value:3000,unit:'$',role:'known',source:'inferred',source_detail:'Approximate amount supplied by the user',evidence:{source:'question',quote:'may cost $3000'}},
  {variable:'monthly_income',value:2000,unit:'$/month',role:'known',source:'stated',source_detail:'Supplied',evidence:{source:'question',quote:'$2000'}},
@@ -35,7 +35,7 @@ assert.ok(Object.keys(chipCategory).length>=5,'every factor shown as a chip');
 for(const [label,cat] of Object.entries(chipCategory))assert.equal(sheetCategory[label],cat,`${label}: chip "${cat}" vs sheet "${sheetCategory[label]}"`);
 assert.equal(chipCategory['Goal amount'],'stated');
 assert.equal(chipCategory['Monthly surplus'],'inferred');
-console.log('PASS: chips and working sheet use one category per value (role-based; user-supplied approximations are "You told me", derived values "I worked out", profile values apart).');
+console.log('PASS: chips and working sheet use one category per value (role-based; user-supplied approximations are "You told me", derived values "I inferred", profile values apart).');
 
 const laptop = {
  ...extraction,
@@ -53,7 +53,7 @@ const renderLaptop = async (snapshot, math) => {
  console.error = () => {};
  try {
   await act(async () => tree.update(React.createElement('div', null,
-   React.createElement(Understood, { extraction: snapshot, onPick() {} }),
+   React.createElement(Understood, { extraction: snapshot, math, onPick() {} }),
    React.createElement(WorkingSheet, { extraction: snapshot, math }))));
  } finally { console.error = previous; }
 };
@@ -73,3 +73,25 @@ assert.equal(savingsRow.find(node => node.props.className === 'sheetValue').prop
 await renderLaptop({ ...laptop, clarification_questions: [] }, placeholderMath);
 assert.doesNotMatch(JSON.stringify(tree.toJSON()), /Projected new savings/);
 console.log('PASS: savings clarification shows calculated surplus and new savings while preserving unknown starting savings.');
+
+
+const loan = {
+ ...extraction, model: 'debt_repayment', target_variable: 'required_monthly_payment',
+ factors: [
+  { variable: 'apr', value: 12, unit: '%', source: 'stated', role: 'known', source_detail: 'Supplied' },
+  { variable: 'required_monthly_payment', value: null, unit: '$/month', source: 'missing', role: 'missing', source_detail: 'Target' },
+ ],
+};
+const debtMath = { status: 'ready', target_variable: loan.target_variable, explanations: [], factors: [
+ { variable: 'monthly_interest_rate', value: 1, unit: '%', source: 'inferred', role: 'derived', source_detail: 'APR divided by twelve' },
+] };
+await renderLaptop(loan, debtMath);
+const inferredGroup = tree.root.findAll(node => node.props.className === 'chipGroup').find(group =>
+ group.find(node => node.props.className === 'chipCaption').props.children === 'I inferred');
+assert.deepEqual(inferredGroup.findByType('button').findByType('strong').props.children, '1%');
+const rateRows = tree.root.findAllByType('li').filter(li =>
+ li.find(node => node.props.className === 'sheetLabel').props.children === 'Monthly interest rate');
+assert.equal(rateRows.length, 1);
+assert.equal(rateRows[0].props['data-source'], 'inferred');
+assert.equal(rateRows[0].findByType('strong').props.children, '1%');
+console.log('PASS: calculation factors appear once in both chat and worksheet with the same category and value.');
